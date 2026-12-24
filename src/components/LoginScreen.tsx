@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { GraduationCap, Lock, UserPlus, X } from 'lucide-react';
+import { GraduationCap, Lock, UserPlus } from 'lucide-react';
 import { useAcademic } from '../context/AcademicContext';
 import { formatAuthError, getLastUsedStudentNumber } from '../utils/studentAuth';
 import { MfaResetModal } from './MfaResetModal';
 import { DirectorOnboardingModal } from './DirectorOnboardingModal';
 import { PWAInstallButton } from './PWAInstallButton';
+import { StudentOnboarding } from './StudentOnboarding';
 
 export function LoginScreen() {
   const {
@@ -26,8 +27,21 @@ export function LoginScreen() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [showMfaModal, setShowMfaModal] = useState(false);
-  const [showCreateAccountModal, setShowCreateAccountModal] = useState(false);
+  const [showFullCreateAccount, setShowFullCreateAccount] = useState(false);
   const [showAdminModal, setShowAdminModal] = useState(false);
+
+  if (showFullCreateAccount) {
+    return (
+      <StudentOnboarding
+        coverMode
+        onCancelCoverMode={() => {
+          setShowFullCreateAccount(false);
+          setError(null);
+          clearAuthError();
+        }}
+      />
+    );
+  }
 
   const displayedError = error || authError;
 
@@ -49,7 +63,7 @@ export function LoginScreen() {
     const compactId = cleanId.replace(/\s+/g, '');
 
     if (!cleanId) {
-      setError('Introduza o seu Código de Estudante ou NUIT.');
+      setError('Introduza o seu Código de Estudante, E-mail ou NUIT.');
       return;
     }
 
@@ -90,11 +104,11 @@ export function LoginScreen() {
         return;
       }
 
-      // 4. Caso contrário -> Código do Estudante (ex: 11.0588.2021)
+      // 4. Código do Estudante (ex: 11.0588.2021) ou E-mail
       const success = await loginWithStudentCredentials(cleanId, password);
       if (!success) {
         setError(
-          'Código de estudante ou senha incorrectos. Verifique os seus dados ou clique em "Esqueci a senha".'
+          'Conta não encontrada ou senha incorrecta. Verifique os dados ou clique em "Criar Conta" abaixo para efectuar o seu registo.'
         );
       }
     } catch (err) {
@@ -106,10 +120,10 @@ export function LoginScreen() {
 
   const handleGoogleAction = async () => {
     setError(null);
+    clearAuthError();
     setGoogleLoading(true);
     try {
       await signInWithGoogle();
-      setShowCreateAccountModal(false);
     } catch (err) {
       setError(formatAuthError(err));
     } finally {
@@ -119,7 +133,7 @@ export function LoginScreen() {
 
   return (
     <div className="min-h-screen w-full bg-[#e6e6e6] flex items-center justify-center p-4 sm:p-6 font-sans relative overflow-hidden">
-      {/* Container com efeito de folhas de papel empilhadas idêntico ao anexo */}
+      {/* Container com efeito de folhas de papel empilhadas */}
       <div className="relative w-full max-w-[440px]">
         {/* Folha traseira inclinada à esquerda */}
         <div
@@ -140,30 +154,30 @@ export function LoginScreen() {
               Sistema Inteligente de Gestão do Percurso Académico
             </h1>
 
-            {/* Identificador neutro do sistema (sem logotipo de universidade específica) */}
+            {/* Identificador neutro do sistema */}
             <div className="mt-5 mb-6 flex flex-col items-center gap-2">
               <div className="w-14 h-14 rounded-full bg-[#e9f0fd] border border-[#cbd5e4] flex items-center justify-center text-[#0b4b75]">
                 <GraduationCap className="w-7 h-7" />
               </div>
               <p className="text-[11px] font-medium uppercase tracking-wider text-[#64748b]">
-                Acesso Multi-Institucional
+                SIGPA · Acesso Multi-Institucional
               </p>
             </div>
 
             {/* Mensagens de erro ou aviso */}
             {displayedError && (
-              <div className="w-full mb-4 px-3 py-2 bg-red-50 border border-red-200 rounded text-[12px] text-red-700 text-center leading-snug">
+              <div className="w-full mb-4 px-3 py-2.5 bg-red-50 border border-red-200 rounded text-[12px] text-red-700 text-center leading-snug">
                 {displayedError}
               </div>
             )}
 
             {notice && (
-              <div className="w-full mb-4 px-3 py-2 bg-emerald-50 border border-emerald-200 rounded text-[12px] text-emerald-700 text-center leading-snug">
+              <div className="w-full mb-4 px-3 py-2.5 bg-emerald-50 border border-emerald-200 rounded text-[12px] text-emerald-700 text-center leading-snug">
                 {notice}
               </div>
             )}
 
-            {/* Formulário unificado (Código de Estudante ou NUIT) */}
+            {/* Formulário unificado (Código de Estudante, E-mail ou NUIT) */}
             <form onSubmit={handleUnifiedLogin} className="w-full max-w-[300px] space-y-3.5">
               <div>
                 <input
@@ -173,8 +187,8 @@ export function LoginScreen() {
                     setIdentifier(e.target.value);
                     if (error) setError(null);
                   }}
-                  placeholder="Código de Estudante ou NUIT"
-                  aria-label="Código de Estudante ou NUIT"
+                  placeholder="Código de Estudante, E-mail ou NUIT"
+                  aria-label="Código de Estudante, E-mail ou NUIT"
                   autoComplete="username"
                   className="w-full px-4 py-3 bg-[#e9f0fd] border border-[#cbd5e4] rounded-[4px] text-[15px] text-[#111827] placeholder-[#64748b] shadow-[inset_0_1px_2px_rgba(15,23,42,0.06)] focus:outline-none focus:border-[#2a9fc4] focus:bg-[#f2f6fe] transition-colors"
                 />
@@ -220,7 +234,8 @@ export function LoginScreen() {
                     type="button"
                     onClick={() => {
                       setError(null);
-                      setShowCreateAccountModal(true);
+                      clearAuthError();
+                      setShowFullCreateAccount(true);
                     }}
                     className="block w-full text-right font-bold text-[#0b4b75] hover:underline cursor-pointer whitespace-nowrap"
                   >
@@ -237,6 +252,34 @@ export function LoginScreen() {
                     • Esqueci a senha
                   </button>
                 </div>
+              </div>
+
+              {/* Acção principal na capa: Criar Conta com formulário completo */}
+              <div className="pt-3 border-t border-[#e2e8f0] space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    clearAuthError();
+                    setShowFullCreateAccount(true);
+                  }}
+                  className="w-full py-2.5 px-4 bg-[#0b4b75] hover:bg-[#083858] text-white text-[13px] font-bold rounded-[5px] shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>Criar Conta de Estudante</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleGoogleAction}
+                  disabled={googleLoading}
+                  className="w-full py-2 px-3 bg-white hover:bg-slate-50 border border-[#cbd5e1] text-[#334155] text-[12px] font-semibold rounded-[5px] transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
+                >
+                  <Lock className="w-3.5 h-3.5 text-[#0b4b75]" />
+                  <span>
+                    {googleLoading ? 'A conectar com Google...' : 'Entrar com Conta Google (opcional)'}
+                  </span>
+                </button>
               </div>
             </form>
           </div>
@@ -276,76 +319,6 @@ export function LoginScreen() {
           }
         }}
       />
-
-      {/* Modal Recém-admitidos (Criar Conta de Estudante) */}
-      {showCreateAccountModal && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full overflow-hidden shadow-xl flex flex-col">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-900 text-white">
-              <div className="flex items-center gap-2">
-                <UserPlus className="w-5 h-5 text-sky-400" />
-                <h2 className="text-sm font-bold uppercase tracking-wider">
-                  Recém-admitidos · Criar Conta
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCreateAccountModal(false)}
-                className="p-1.5 text-slate-400 hover:text-white rounded-lg cursor-pointer"
-                aria-label="Fechar"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 space-y-5">
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Para criar o seu perfil académico na sua instituição de ensino superior e sincronizar semestres, notas e comprovativos na nuvem, conecte com a sua conta Google.
-              </p>
-
-              {error && (
-                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
-                  {error}
-                </div>
-              )}
-
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-xs text-slate-700 space-y-2">
-                <p className="font-semibold text-slate-900">Etapas do cadastro:</p>
-                <ul className="list-disc pl-4 space-y-1 text-slate-600">
-                  <li>Autorizar a ligação da conta Google</li>
-                  <li>Preencher o Código do Estudante, Província e Distrito</li>
-                  <li>Seleccionar a Instituição de Ensino Superior e Curso</li>
-                  <li>Definir a Senha de Acesso com protecção MFA</li>
-                </ul>
-              </div>
-
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  onClick={handleGoogleAction}
-                  disabled={googleLoading}
-                  className="w-full py-3 px-4 text-sm font-semibold text-white bg-[#2392b8] hover:bg-[#1d81a3] rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2.5 shadow-xs disabled:opacity-60"
-                >
-                  <Lock className="w-4 h-4" />
-                  <span>
-                    {googleLoading
-                      ? 'A abrir janela Google...'
-                      : 'Conectar com Google e Iniciar Cadastro'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowCreateAccountModal(false)}
-                  className="w-full py-2 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer text-center"
-                >
-                  Cancelar e Voltar ao Login
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Modal do Administrador para Registar Diretores de Curso por NUIT */}
       <DirectorOnboardingModal

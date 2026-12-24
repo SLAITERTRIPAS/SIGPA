@@ -183,10 +183,10 @@ export function formatAuthError(err: unknown): string {
   const message = (err as Error)?.message || String(err);
 
   if (code === 'auth/popup-closed-by-user' || message.includes('popup-closed-by-user')) {
-    return 'A janela de autenticação Google foi fechada antes de concluir o processo. Clique novamente no botão abaixo para autorizar o acesso.';
+    return 'A janela de autenticação Google foi fechada antes de concluir o processo. Pode criar conta ou entrar directamente com o seu Código de Estudante e Senha.';
   }
   if (code === 'auth/popup-blocked' || message.includes('popup-blocked')) {
-    return 'O seu navegador bloqueou a janela pop-up do Google. Por favor, autorize janelas pop-up para este site e tente novamente.';
+    return 'O seu navegador bloqueou a janela pop-up do Google. Autorize janelas pop-up para este site ou utilize "Criar Conta" / Código de Estudante e Senha.';
   }
   if (code === 'auth/cancelled-popup-request' || message.includes('cancelled-popup-request')) {
     return 'O pedido de autenticação foi reiniciado. Por favor, tente novamente.';
@@ -195,7 +195,31 @@ export function formatAuthError(err: unknown): string {
     return 'Falha de comunicação com o servidor de autenticação. Verifique a ligação à internet.';
   }
   if (code === 'auth/unauthorized-domain' || message.includes('unauthorized-domain')) {
-    return 'O domínio da aplicação não está autorizado para autenticação Google. Contacte a administração.';
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    return `A autenticação Google está temporariamente indisponível para este domínio (${host || 'preview'}). Utilize o formulário "Criar Conta" abaixo ou entre directamente com o seu Código de Estudante e Senha.`;
+  }
+  if (code === 'auth/email-already-in-use' || message.includes('email-already-in-use')) {
+    return 'Este endereço de e-mail já está registado. Utilize outro e-mail ou inicie sessão com as suas credenciais.';
+  }
+  if (code === 'auth/invalid-email' || message.includes('invalid-email')) {
+    return 'O endereço de e-mail introduzido não é válido.';
+  }
+  if (code === 'auth/weak-password' || message.includes('weak-password')) {
+    return 'A senha deve ter no mínimo 6 caracteres.';
+  }
+  if (
+    code === 'auth/wrong-password' ||
+    code === 'auth/invalid-credential' ||
+    code === 'auth/user-not-found' ||
+    message.includes('invalid-credential')
+  ) {
+    return 'Credenciais inválidas. Verifique o Código de Estudante, E-mail e Senha introduzidos.';
+  }
+  if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+    return 'O provedor de autenticação seleccionado não está activado no projecto Firebase.';
+  }
+  if (code === 'auth/too-many-requests' || message.includes('too-many-requests')) {
+    return 'Demasiadas tentativas seguidas. Aguarde alguns instantes e tente novamente.';
   }
   if (code === 'auth/user-disabled' || message.includes('user-disabled')) {
     return 'Esta conta de utilizador encontra-se desactivada. Contacte a secretaria académica.';

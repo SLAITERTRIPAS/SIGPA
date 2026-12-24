@@ -1,7 +1,9 @@
 import React, { createContext, useContext, useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import {
   User,
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
@@ -22,13 +24,25 @@ import {
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
 import {
+  findStudentCredentialByIdentifier,
   getStudentCredential,
+  hashPassword,
   isActiveSessionConfirmed,
   saveStudentCredential,
   setActiveSessionConfirmed,
   setLastUsedStudentNumber,
   verifyPassword,
 } from '../utils/studentAuth';
+import {
+  getActiveLocalStudentUid,
+  loadCustomUniversitiesLocal,
+  loadLocalWorkspace,
+  makeLocalStudentUid,
+  saveCustomUniversitiesLocal,
+  saveLocalWorkspace,
+  setActiveLocalStudentUid,
+  synthesizeLocalUser,
+} from '../utils/localStudentWorkspace';
 import { BUILTIN_UNIVERSITIES, CURRICULUM_TEMPLATES, CurriculumTemplateCourse } from '../data/institutionsCatalog';
 import {
   AcademicAlert,
@@ -84,6 +98,7 @@ import { saveArchivedFileLocally } from '../utils/fileStorage';
 interface AcademicContextValue {
   authReady: boolean;
   user: User | null;
+  isLocalSession: boolean;
   loadingData: boolean;
   profile: StudentProfile | null;
   curriculum: CurriculumCourse[];
@@ -105,6 +120,8 @@ interface AcademicContextValue {
   setIsCredentialsConfirmed: (val: boolean) => void;
   isRegisteringProfile: boolean;
   setIsRegisteringProfile: (val: boolean) => void;
+  awaitingRegistrationConfirm: boolean;
+  setAwaitingRegistrationConfirm: (val: boolean) => void;
   authError: string | null;
   clearAuthError: () => void;
   confirmCredentials: (studentNumber: string, password: string) => Promise<boolean>;
@@ -126,6 +143,10 @@ interface AcademicContextValue {
   registerStudentProfile: (
     input: Omit<StudentProfile, 'uid' | 'currentSemester' | 'curriculumLoaded' | 'courseCompleted' | 'createdAt' | 'updatedAt'>
   ) => Promise<void>;
+  createStudentAccountFromCover: (
+    input: Omit<StudentProfile, 'uid' | 'currentSemester' | 'curriculumLoaded' | 'courseCompleted' | 'createdAt' | 'updatedAt'>,
+    rawPassword: string
+  ) => Promise<{ mode: 'firebase' | 'local'; uid: string }>;
   updateStudentProfile: (
     updates: Partial<
       Pick<
@@ -292,7 +313,8 @@ const AcademicContext = createContext<AcademicContextValue | null>(null);
 
 export function AcademicProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [localStudentUid, setLocalStudentUid] = useState<string | null>(() => getActiveLocalStudentUid());
   const [loadingData, setLoadingData] = useState(true);
 
   const [profile, setProfile] = useState<StudentProfile | null>(null);
@@ -302,7 +324,9 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
   const [history, setHistory] = useState<AcademicHistoryEntry[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [uploadedDocuments, setUploadedDocuments] = useState<UploadedDocumentRecord[]>([]);
-  const [customUniversities, setCustomUniversities] = useState<CatalogUniversity[]>([]);
+  const [customUniversities, setCustomUniversities] = useState<CatalogUniversity[]>(() =>
+    loadCustomUniversitiesLocal()
+  );
   const [selectedSemesterNumber, setSelectedSemesterNumber] = useState<number>(1);
   const [studentActiveMenu, setStudentActiveMenu] = useState<string>('portal');
   const [newEnrollmentRequestId, setNewEnrollmentRequestId] = useState<number>(0);
@@ -314,8 +338,22 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const [isCredentialsConfirmed, setIsCredentialsConfirmed] = useState<boolean>(() => isActiveSessionConfirmed());
   const [isRegisteringProfile, setIsRegisteringProfile] = useState<boolean>(false);
+  const [awaitingRegistrationConfirm, setAwaitingRegistrationConfirm] = useState<boolean>(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const pendingLoginRef = useRef<{ code: string; password: string } | null>(null);
+
+  const isLocalSession = !firebaseUser && Boolean(localStudentUid);
+  const user: User | null = useMemo(() => {
+    if (firebaseUser) return firebaseUser;
+    if (localStudentUid) {
+      return synthesizeLocalUser(
+        localStudentUid,
+        profile?.email || '',
+        profile?.fullName || ''
+      );
+    }
+    return null;
+  }, [firebaseUser, localStudentUid, profile?.email, profile?.fullName]);
 
   const ROLE_STORAGE_KEY = 'academic_user_role_v1';
   const LECTURERS_STORAGE_KEY = 'academic_lecturers_v1';
@@ -411,28 +449,81 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
   const clearAuthError = useCallback(() => setAuthError(null), []);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseUser(fbUser);
       setAuthReady(true);
-      if (!firebaseUser) {
-        setProfile(null);
-        setCurriculum([]);
-        setSemesters([]);
-        setSubjects([]);
-        setHistory([]);
-        setAuditLogs([]);
-        setUploadedDocuments([]);
-        setLoadingData(false);
-        setIsCredentialsConfirmed(false);
-        setIsRegisteringProfile(false);
-        setActiveSessionConfirmed(false);
+      if (fbUser) {
+        setLocalStudentUid(null);
+        setActiveLocalStudentUid(null);
+      } else {
+        const activeLocalUid = getActiveLocalStudentUid();
+        const localWs = activeLocalUid ? loadLocalWorkspace(activeLocalUid) : null;
+        if (activeLocalUid && localWs?.profile) {
+          setLocalStudentUid(activeLocalUid);
+          setProfile(localWs.profile);
+          setCurriculum(localWs.curriculum);
+          setSemesters(localWs.semesters);
+          setSubjects(localWs.subjects);
+          setHistory(localWs.history);
+          setAuditLogs(localWs.auditLogs);
+          setUploadedDocuments(localWs.uploadedDocuments);
+          setSelectedSemesterNumber((prev) =>
+            prev === 1 && localWs.profile && localWs.profile.currentSemester > 1
+              ? localWs.profile.currentSemester
+              : prev
+          );
+          setLoadingData(false);
+        } else {
+          setLocalStudentUid(null);
+          setActiveLocalStudentUid(null);
+          setProfile(null);
+          setCurriculum([]);
+          setSemesters([]);
+          setSubjects([]);
+          setHistory([]);
+          setAuditLogs([]);
+          setUploadedDocuments([]);
+          setLoadingData(false);
+          setIsCredentialsConfirmed(false);
+          setIsRegisteringProfile(false);
+          setAwaitingRegistrationConfirm(false);
+          setActiveSessionConfirmed(false);
+        }
       }
     });
     return unsub;
   }, []);
 
+  // Persist local workspace automatically whenever local session state changes
+  useEffect(() => {
+    if (!isLocalSession || !localStudentUid || !profile) return;
+    saveLocalWorkspace(localStudentUid, {
+      profile,
+      curriculum,
+      semesters,
+      subjects,
+      history,
+      auditLogs,
+      uploadedDocuments,
+    });
+  }, [
+    isLocalSession,
+    localStudentUid,
+    profile,
+    curriculum,
+    semesters,
+    subjects,
+    history,
+    auditLogs,
+    uploadedDocuments,
+  ]);
+
   const loadCustomCatalog = useCallback(async () => {
-    if (!auth.currentUser) return;
+    const localUnivs = loadCustomUniversitiesLocal();
+    if (!auth.currentUser) {
+      setCustomUniversities(localUnivs);
+      return;
+    }
     try {
       const univSnap = await getDocs(
         query(collection(db, 'universities'), where('isActive', '==', true), limit(50))
@@ -489,16 +580,23 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
           isCustom: true,
         });
       }
-      setCustomUniversities(univList);
+      const merged = [...univList];
+      for (const lu of localUnivs) {
+        if (!merged.some((m) => m.id === lu.id)) {
+          merged.push(lu);
+        }
+      }
+      setCustomUniversities(merged);
     } catch (err) {
       console.warn('Universities catalog read quota or permission issue:', err);
+      setCustomUniversities(localUnivs);
     }
   }, []);
 
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !firebaseUser) return;
     setLoadingData(true);
-    const uid = user.uid;
+    const uid = firebaseUser.uid;
 
     loadCustomCatalog().catch(() => {
       // handled inside
@@ -693,7 +791,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       unsubAudit();
       unsubUploadedDocs();
     };
-  }, [authReady, user, loadCustomCatalog]);
+  }, [authReady, firebaseUser, loadCustomCatalog]);
 
   const universities = useMemo(() => {
     const map = new Map<string, CatalogUniversity>();
@@ -732,20 +830,32 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     async (action: string, details: string, semesterNumber: number) => {
       if (!user) return;
       const logId = `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const entryData = {
+        uid: user.uid,
+        action: action.slice(0, 80),
+        details: details.slice(0, 400),
+        semesterNumber,
+      };
+      if (!firebaseUser) {
+        const localEntry: AuditLogEntry = {
+          id: logId,
+          ...entryData,
+          createdAt: { seconds: Math.floor(Date.now() / 1000) },
+        };
+        setAuditLogs((prev) => [localEntry, ...prev].slice(0, 80));
+        return;
+      }
       const path = `students/${user.uid}/auditLogs/${logId}`;
       try {
         await setDoc(doc(db, 'students', user.uid, 'auditLogs', logId), {
-          uid: user.uid,
-          action: action.slice(0, 80),
-          details: details.slice(0, 400),
-          semesterNumber,
+          ...entryData,
           createdAt: serverTimestamp(),
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
-    [user]
+    [user, firebaseUser]
   );
 
   const recordUploadedDocument: AcademicContextValue['recordUploadedDocument'] = useCallback(
@@ -779,7 +889,6 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       const safeUploadedAt = (proofMeta.uploadedAt || new Date().toISOString()).slice(0, 40);
       const safeSummary = (summary || '').trim().slice(0, 300);
 
-      const path = `students/${uid}/uploadedDocuments/${safeDocId}`;
       const recordData = {
         uid,
         category,
@@ -793,6 +902,13 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         summary: safeSummary,
         uploadedAt: safeUploadedAt,
       };
+      const finalRecord: UploadedDocumentRecord = { id: safeDocId, ...recordData };
+      if (!firebaseUser) {
+        setUploadedDocuments((prev) => [finalRecord, ...prev]);
+        return finalRecord;
+      }
+
+      const path = `students/${uid}/uploadedDocuments/${safeDocId}`;
       try {
         await setDoc(doc(db, 'students', uid, 'uploadedDocuments', safeDocId), {
           ...recordData,
@@ -801,9 +917,9 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
-      return { id: safeDocId, ...recordData };
+      return finalRecord;
     },
-    [user]
+    [user, firebaseUser]
   );
 
   const confirmCredentials = useCallback(
@@ -817,6 +933,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
           if (match) {
             setIsCredentialsConfirmed(true);
             setIsRegisteringProfile(false);
+            setAwaitingRegistrationConfirm(false);
             setActiveSessionConfirmed(true);
             setLastUsedStudentNumber(normCode);
             saveStudentCredential({
@@ -824,6 +941,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
               passwordHash: profile.passwordHash,
               fullName: profile.fullName,
               email: profile.email || user?.email || '',
+              phone: profile.phone || '',
               uid: profile.uid,
               courseName: profile.courseName,
               universityAcronym: profile.universityAcronym,
@@ -841,6 +959,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         if (match) {
           setIsCredentialsConfirmed(true);
           setIsRegisteringProfile(false);
+          setAwaitingRegistrationConfirm(false);
           setActiveSessionConfirmed(true);
           setLastUsedStudentNumber(normCode);
           return true;
@@ -853,33 +972,37 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
 
   const loginWithStudentCredentials = useCallback(
     async (studentNumber: string, password: string): Promise<boolean> => {
-      const normCode = studentNumber.trim().toUpperCase();
+      const rawIdentifier = studentNumber.trim();
+      const normCode = rawIdentifier.toUpperCase();
       setAuthError(null);
 
       // 1. If authenticated and profile is loaded in state
       if (user && profile) {
         const normProfile = profile.studentNumber.trim().toUpperCase();
-        if (normCode !== normProfile) {
+        const emailMatches =
+          profile.email && profile.email.trim().toLowerCase() === rawIdentifier.toLowerCase();
+        if (normCode !== normProfile && !emailMatches) {
           throw new Error(
-            `O código "${normCode}" não pertence à conta Google actualmente ligada (${profile.email || user.email}). Utilize o código "${profile.studentNumber}" ou clique em "Conexão Google" para mudar de conta.`
+            `O código "${normCode}" não corresponde à conta actualmente ligada (${profile.email || user.email}). Utilize o código "${profile.studentNumber}" ou termine a sessão.`
           );
         }
 
-        const local = getStudentCredential(normCode);
+        const effectiveCode = normProfile;
+        const local = getStudentCredential(effectiveCode);
         const matchesFirestore = profile.passwordHash
-          ? await verifyPassword(normCode, password, profile.passwordHash)
+          ? await verifyPassword(effectiveCode, password, profile.passwordHash)
           : true;
         const matchesLocal = local
-          ? await verifyPassword(normCode, password, local.passwordHash)
+          ? await verifyPassword(effectiveCode, password, local.passwordHash)
           : false;
 
         if (matchesFirestore || matchesLocal) {
           setIsCredentialsConfirmed(true);
           setActiveSessionConfirmed(true);
-          setLastUsedStudentNumber(normCode);
+          setLastUsedStudentNumber(effectiveCode);
           // Sync local password hash to Firestore if MFA reset updated local cache
-          if (!matchesFirestore && matchesLocal && local) {
-            updateDoc(doc(db, 'students', user.uid), {
+          if (!matchesFirestore && matchesLocal && local && firebaseUser) {
+            updateDoc(doc(db, 'students', firebaseUser.uid), {
               passwordHash: local.passwordHash,
               updatedAt: serverTimestamp(),
             }).catch(() => {});
@@ -889,26 +1012,81 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
 
-      // 2. User is NOT signed in to Firebase yet: check local cache or verify after Google sign-in
-      const local = getStudentCredential(normCode);
+      // 2. Look up local credentials by Student Code, Email, or Phone
+      const local = getStudentCredential(normCode) || findStudentCredentialByIdentifier(rawIdentifier);
       if (local) {
-        const match = await verifyPassword(normCode, password, local.passwordHash);
+        const match = await verifyPassword(local.studentNumber, password, local.passwordHash);
         if (!match) {
           return false;
         }
-        pendingLoginRef.current = { code: normCode, password };
-        setLastUsedStudentNumber(normCode);
-        await signInWithGoogle();
-        return true;
+
+        // Try Firebase Email/Password sign-in if email is available (never force Google popup)
+        if (local.email && local.email.includes('@')) {
+          try {
+            pendingLoginRef.current = { code: local.studentNumber, password };
+            setLastUsedStudentNumber(local.studentNumber);
+            await signInWithEmailAndPassword(auth, local.email.trim(), password);
+            setIsCredentialsConfirmed(true);
+            setActiveSessionConfirmed(true);
+            return true;
+          } catch {
+            pendingLoginRef.current = null;
+          }
+        }
+
+        // Fallback / Primary local workspace hydration
+        const candidateUids = [local.uid, makeLocalStudentUid(local.studentNumber)].filter(Boolean);
+        for (const candUid of candidateUids) {
+          const ws = loadLocalWorkspace(candUid);
+          if (ws?.profile) {
+            setProfile(ws.profile);
+            setCurriculum(ws.curriculum);
+            setSemesters(ws.semesters);
+            setSubjects(ws.subjects);
+            setHistory(ws.history);
+            setAuditLogs(ws.auditLogs);
+            setUploadedDocuments(ws.uploadedDocuments);
+            setLocalStudentUid(candUid);
+            setActiveLocalStudentUid(candUid);
+            setSelectedSemesterNumber(ws.profile.currentSemester || 1);
+            setIsCredentialsConfirmed(true);
+            setIsRegisteringProfile(false);
+            setAwaitingRegistrationConfirm(false);
+            setActiveSessionConfirmed(true);
+            setLastUsedStudentNumber(local.studentNumber);
+            setLoadingData(false);
+            return true;
+          }
+        }
       }
 
-      // 3. Fresh browser/session without local cache: authenticate via Google and verify against Firestore
-      pendingLoginRef.current = { code: normCode, password };
-      setLastUsedStudentNumber(normCode);
-      await signInWithGoogle();
-      return true;
+      // 3. Direct Email + Password Firebase Sign-In (for accounts created in Firebase Email/Password on another device)
+      if (rawIdentifier.includes('@')) {
+        try {
+          const cred = await signInWithEmailAndPassword(auth, rawIdentifier, password);
+          if (cred.user) {
+            setIsCredentialsConfirmed(true);
+            setActiveSessionConfirmed(true);
+            return true;
+          }
+        } catch (err) {
+          const errCode = (err as { code?: string })?.code || '';
+          if (
+            errCode === 'auth/wrong-password' ||
+            errCode === 'auth/invalid-credential' ||
+            errCode === 'auth/user-not-found'
+          ) {
+            return false;
+          }
+          if (errCode !== 'auth/operation-not-allowed' && errCode !== 'auth/unauthorized-domain') {
+            throw err;
+          }
+        }
+      }
+
+      return false;
     },
-    [user, profile]
+    [user, firebaseUser, profile]
   );
 
   const signInWithGoogle = async () => {
@@ -917,28 +1095,47 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        throw new Error('A janela de autenticação Google foi fechada antes de concluir o processo. Por favor, clique novamente para autorizar.');
+        throw new Error('A janela de autenticação Google foi fechada antes de concluir o processo. Utilize "Criar Conta" ou Código de Estudante e Senha.');
       }
       if (code === 'auth/popup-blocked') {
-        throw new Error('O navegador bloqueou a janela pop-up do Google. Por favor, autorize janelas pop-up para este site e tente novamente.');
+        throw new Error('O navegador bloqueou a janela pop-up do Google. Autorize janelas pop-up ou utilize "Criar Conta" abaixo.');
+      }
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        throw new Error(
+          `A autenticação Google está temporariamente indisponível para este domínio (${host || 'preview'}). Utilize o formulário "Criar Conta" na capa ou entre com o seu Código de Estudante e Senha.`
+        );
       }
       throw err;
     }
   };
 
   const logout = async () => {
+    pendingLoginRef.current = null;
     setIsCredentialsConfirmed(false);
     setIsRegisteringProfile(false);
+    setAwaitingRegistrationConfirm(false);
     setActiveSessionConfirmed(false);
     setIsDirectorAuthenticated(false);
     setCurrentRole('student');
+    setLocalStudentUid(null);
+    setActiveLocalStudentUid(null);
+    setProfile(null);
+    setCurriculum([]);
+    setSemesters([]);
+    setSubjects([]);
+    setHistory([]);
+    setAuditLogs([]);
+    setUploadedDocuments([]);
     try {
       localStorage.removeItem(ROLE_STORAGE_KEY);
       localStorage.removeItem(DIRECTOR_AUTH_KEY);
     } catch {
       // ignore
     }
-    await signOut(auth);
+    if (firebaseUser) {
+      await signOut(auth);
+    }
   };
 
   const switchRole = useCallback((role: UserRole) => {
@@ -1197,7 +1394,6 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     const tpl = CURRICULUM_TEMPLATES[templateKey];
     if (!tpl) return;
     const uid = user.uid;
-    const batch = writeBatch(db);
     const maxSem = profile.totalSemesters;
 
     const existingCodes = new Set(curriculum.map((c) => c.code.toUpperCase()));
@@ -1205,6 +1401,32 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       (c) => c.semesterNumber <= maxSem && !existingCodes.has(c.code.toUpperCase())
     );
 
+    if (!firebaseUser) {
+      const localAdded: CurriculumCourse[] = coursesToAdd.map((c) => ({
+        id: sanitizeId(`cc_${c.semesterNumber}_${c.code}`),
+        uid,
+        code: c.code,
+        name: c.name,
+        semesterNumber: c.semesterNumber,
+        credits: c.credits,
+        workloadHours: c.workloadHours,
+        courseType: c.courseType,
+        prerequisites: c.prerequisites,
+      }));
+      setCurriculum((prev) =>
+        [...prev, ...localAdded].sort(
+          (a, b) => a.semesterNumber - b.semesterNumber || a.code.localeCompare(b.code)
+        )
+      );
+      await writeAuditLog(
+        'PLANO_CURRICULAR_CARREGADO',
+        `Carregado modelo curricular "${tpl.label}" (${coursesToAdd.length} cadeiras).`,
+        profile.currentSemester
+      );
+      return;
+    }
+
+    const batch = writeBatch(db);
     for (const c of coursesToAdd) {
       const cid = sanitizeId(`cc_${c.semesterNumber}_${c.code}`);
       batch.set(doc(db, 'students', uid, 'curriculumCourses', cid), {
@@ -1231,7 +1453,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `students/${uid}/curriculumCourses`);
     }
-  }, [user, profile, curriculum, writeAuditLog]);
+  }, [user, firebaseUser, profile, curriculum, writeAuditLog]);
 
   const loginAsDirector = useCallback(
     async (identifier: string, password?: string): Promise<boolean> => {
@@ -1368,16 +1590,35 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     acronym: string,
     options?: { provinceId?: string; districtId?: string; logoUrl?: string }
   ): Promise<CatalogUniversity> => {
-    if (!user) throw new Error('Sessão não iniciada.');
     const univId = sanitizeId(`univ_${acronym}_${Date.now().toString(36)}`);
+    const cleanLogo = options?.logoUrl ? options.logoUrl.slice(0, 120000) : '';
+    const created: CatalogUniversity = {
+      id: univId,
+      name: name.trim(),
+      acronym: acronym.trim().toUpperCase(),
+      logoUrl: cleanLogo || undefined,
+      provinceId: options?.provinceId,
+      districtId: options?.districtId,
+      faculties: [],
+      isCustom: true,
+    };
+
+    if (!firebaseUser) {
+      setCustomUniversities((prev) => {
+        const next = [...prev, created];
+        saveCustomUniversitiesLocal(next);
+        return next;
+      });
+      return created;
+    }
+
     const path = `universities/${univId}`;
     try {
-      const cleanLogo = options?.logoUrl ? options.logoUrl.slice(0, 120000) : '';
       const docData: Record<string, unknown> = {
         name: name.trim().slice(0, 180),
         acronym: acronym.trim().toUpperCase().slice(0, 24),
         isActive: true,
-        createdBy: user.uid,
+        createdBy: firebaseUser.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -1386,17 +1627,11 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       if (cleanLogo) docData.logoUrl = cleanLogo;
 
       await setDoc(doc(db, 'universities', univId), docData);
-      const created: CatalogUniversity = {
-        id: univId,
-        name: name.trim(),
-        acronym: acronym.trim().toUpperCase(),
-        logoUrl: cleanLogo || undefined,
-        provinceId: options?.provinceId,
-        districtId: options?.districtId,
-        faculties: [],
-        isCustom: true,
-      };
-      setCustomUniversities((prev) => [...prev, created]);
+      setCustomUniversities((prev) => {
+        const next = [...prev, created];
+        saveCustomUniversitiesLocal(next);
+        return next;
+      });
       return created;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, path);
@@ -1406,23 +1641,33 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
   const updateUniversityLogo = async (universityId: string, logoUrl: string): Promise<void> => {
     if (!user) throw new Error('Sessão não iniciada.');
     const cleanLogo = logoUrl.slice(0, 120000);
+    setCustomUniversities((prev) => {
+      const next = prev.map((u) => (u.id === universityId ? { ...u, logoUrl: cleanLogo } : u));
+      saveCustomUniversitiesLocal(next);
+      return next;
+    });
+
+    if (!firebaseUser) {
+      if (profile && profile.universityId === universityId) {
+        setProfile((prev) => (prev ? { ...prev, universityLogoUrl: cleanLogo } : prev));
+      }
+      return;
+    }
+
     // Update the shared catalog university if user owns it (best-effort)
     try {
       await updateDoc(doc(db, 'universities', universityId), {
         logoUrl: cleanLogo,
         updatedAt: serverTimestamp(),
       });
-      setCustomUniversities((prev) =>
-        prev.map((u) => (u.id === universityId ? { ...u, logoUrl: cleanLogo } : u))
-      );
     } catch {
       // Built-in or owned by another user; still apply to student's enrolled profile below
     }
 
     if (profile && profile.universityId === universityId) {
-      const path = `students/${user.uid}`;
+      const path = `students/${firebaseUser.uid}`;
       try {
-        await updateDoc(doc(db, 'students', user.uid), {
+        await updateDoc(doc(db, 'students', firebaseUser.uid), {
           universityLogoUrl: cleanLogo,
           updatedAt: serverTimestamp(),
         });
@@ -1433,7 +1678,41 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
   };
 
   const createFaculty = async (universityId: string, name: string): Promise<CatalogFaculty> => {
-    if (!user) throw new Error('Sessão não iniciada.');
+    const facultyId = sanitizeId(`fac_${name}_${Date.now().toString(36)}`);
+    const created: CatalogFaculty = {
+      id: facultyId,
+      universityId,
+      name: name.trim(),
+      courses: [],
+      isCustom: true,
+    };
+
+    if (!firebaseUser) {
+      setCustomUniversities((prev) => {
+        const builtinUniv = BUILTIN_UNIVERSITIES.find((u) => u.id === universityId);
+        let next: CatalogUniversity[];
+        if (prev.some((u) => u.id === universityId)) {
+          next = prev.map((u) =>
+            u.id === universityId ? { ...u, faculties: [...u.faculties, created] } : u
+          );
+        } else if (builtinUniv) {
+          next = [
+            ...prev,
+            {
+              ...builtinUniv,
+              faculties: [...builtinUniv.faculties, created],
+              isCustom: true,
+            },
+          ];
+        } else {
+          next = prev;
+        }
+        saveCustomUniversitiesLocal(next);
+        return next;
+      });
+      return created;
+    }
+
     // Ensure parent university exists in Firestore if it came from builtin catalog
     const builtinUniv = BUILTIN_UNIVERSITIES.find((u) => u.id === universityId);
     if (builtinUniv) {
@@ -1443,7 +1722,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
           name: builtinUniv.name,
           acronym: builtinUniv.acronym,
           isActive: true,
-          createdBy: user.uid,
+          createdBy: firebaseUser.uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         },
@@ -1453,23 +1732,15 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       });
     }
 
-    const facultyId = sanitizeId(`fac_${name}_${Date.now().toString(36)}`);
     const path = `universities/${universityId}/faculties/${facultyId}`;
     try {
       await setDoc(doc(db, 'universities', universityId, 'faculties', facultyId), {
         universityId,
         name: name.trim().slice(0, 180),
         isActive: true,
-        createdBy: user.uid,
+        createdBy: firebaseUser.uid,
         createdAt: serverTimestamp(),
       });
-      const created: CatalogFaculty = {
-        id: facultyId,
-        universityId,
-        name: name.trim(),
-        courses: [],
-        isCustom: true,
-      };
       await loadCustomCatalog();
       return created;
     } catch (err) {
@@ -1482,7 +1753,54 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     facultyId: string,
     data: { name: string; academicDegree: string; durationYears: number; totalSemesters: number; regime?: StudyRegime }
   ): Promise<CatalogCourse> => {
-    if (!user) throw new Error('Sessão não iniciada.');
+    const courseId = sanitizeId(`crs_${data.name}_${Date.now().toString(36)}`);
+    const created: CatalogCourse = {
+      id: courseId,
+      universityId,
+      facultyId,
+      name: data.name.trim(),
+      academicDegree: data.academicDegree.trim(),
+      durationYears: Number(data.durationYears),
+      totalSemesters: Number(data.totalSemesters),
+      regime: data.regime || 'Laboral',
+      isCustom: true,
+    };
+
+    if (!firebaseUser) {
+      setCustomUniversities((prev) => {
+        const builtinUniv = BUILTIN_UNIVERSITIES.find((u) => u.id === universityId);
+        let next = [...prev];
+        if (!next.some((u) => u.id === universityId) && builtinUniv) {
+          next.push({
+            ...builtinUniv,
+            faculties: builtinUniv.faculties.map((f) => ({ ...f, courses: [...f.courses] })),
+            isCustom: true,
+          });
+        }
+        next = next.map((u) => {
+          if (u.id !== universityId) return u;
+          const facExists = u.faculties.some((f) => f.id === facultyId);
+          if (!facExists) {
+            const bFac = builtinUniv?.faculties.find((f) => f.id === facultyId);
+            if (!bFac) return u;
+            return {
+              ...u,
+              faculties: [...u.faculties, { ...bFac, courses: [...bFac.courses, created], isCustom: true }],
+            };
+          }
+          return {
+            ...u,
+            faculties: u.faculties.map((f) =>
+              f.id === facultyId ? { ...f, courses: [...f.courses, created] } : f
+            ),
+          };
+        });
+        saveCustomUniversitiesLocal(next);
+        return next;
+      });
+      return created;
+    }
+
     // Ensure parent university & faculty exist in Firestore if from builtin catalog
     const builtinUniv = BUILTIN_UNIVERSITIES.find((u) => u.id === universityId);
     if (builtinUniv) {
@@ -1490,7 +1808,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         name: builtinUniv.name,
         acronym: builtinUniv.acronym,
         isActive: true,
-        createdBy: user.uid,
+        createdBy: firebaseUser.uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       }).catch(() => {});
@@ -1500,13 +1818,12 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
           universityId,
           name: builtinFac.name,
           isActive: true,
-          createdBy: user.uid,
+          createdBy: firebaseUser.uid,
           createdAt: serverTimestamp(),
         }).catch(() => {});
       }
     }
 
-    const courseId = sanitizeId(`crs_${data.name}_${Date.now().toString(36)}`);
     const path = `universities/${universityId}/faculties/${facultyId}/courses/${courseId}`;
     try {
       await setDoc(doc(db, 'universities', universityId, 'faculties', facultyId, 'courses', courseId), {
@@ -1518,29 +1835,22 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         totalSemesters: Number(data.totalSemesters),
         regime: data.regime || 'Laboral',
         isActive: true,
-        createdBy: user.uid,
+        createdBy: firebaseUser.uid,
         createdAt: serverTimestamp(),
       });
       await loadCustomCatalog();
-      return {
-        id: courseId,
-        universityId,
-        facultyId,
-        name: data.name.trim(),
-        academicDegree: data.academicDegree.trim(),
-        durationYears: Number(data.durationYears),
-        totalSemesters: Number(data.totalSemesters),
-        regime: data.regime || 'Laboral',
-        isCustom: true,
-      };
+      return created;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, path);
     }
   };
 
-  const registerStudentProfile: AcademicContextValue['registerStudentProfile'] = async (input) => {
-    if (!user) throw new Error('Sessão não iniciada.');
-    const uid = user.uid;
+  const registerStudentProfileForTarget = async (
+    targetUid: string,
+    targetMode: 'firebase' | 'local',
+    input: Omit<StudentProfile, 'uid' | 'currentSemester' | 'curriculumLoaded' | 'courseCompleted' | 'createdAt' | 'updatedAt'>
+  ) => {
+    const uid = targetUid;
     const path = `students/${uid}`;
 
     const fullName = (input.fullName || '').trim().slice(0, 140);
@@ -1550,7 +1860,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     const birthDate = /^\d{4}-\d{2}-\d{2}$/.test(rawBirthDate) ? rawBirthDate : '2000-01-01';
     const gender = (['Masculino', 'Feminino', 'Outro'].includes(input.gender) ? input.gender : 'Outro') as StudentProfile['gender'];
     const phone = (input.phone || '').trim().slice(0, 30);
-    const email = (input.email || user.email || '').trim().slice(0, 150);
+    const email = (input.email || firebaseUser?.email || '').trim().slice(0, 150);
     const address = (input.address || '').trim().slice(0, 250);
     const photoUrl = typeof input.photoUrl === 'string' && input.photoUrl.length <= 120000 ? input.photoUrl : '';
     const universityId = sanitizeId(input.universityId || 'univ_custom') || 'univ_custom';
@@ -1569,7 +1879,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     if (studentNumber.length < 2) throw new Error('O código de estudante deve ter pelo menos 2 caracteres.');
     if (idDocumentNumber.length < 4) throw new Error('O número de BI/Passaporte deve ter pelo menos 4 caracteres.');
     if (phone.length < 6) throw new Error('O número de telefone deve ter pelo menos 6 dígitos.');
-    if (email.length < 5) throw new Error('A conta Google ligada não possui um endereço de e-mail válido.');
+    if (email.length < 5 || !email.includes('@')) throw new Error('Introduza um endereço de e-mail válido.');
     if (address.length < 3) throw new Error('O endereço deve ter pelo menos 3 caracteres.');
     if (universityName.length < 2 || universityAcronym.length < 1) throw new Error('Dados da instituição inválidos.');
     if (facultyName.length < 2 || courseName.length < 2) throw new Error('Dados da faculdade ou curso inválidos.');
@@ -1616,6 +1926,130 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       normalizedProfileFields.curriculumPlanFileUploadedAt = String(input.curriculumPlanFileUploadedAt).trim().slice(0, 40);
     }
 
+    // Match curriculum template
+    const normCourse = courseName.toLowerCase();
+    let matchedTpl = null;
+    if (normCourse.includes('informática aplicada') || normCourse.includes('informatica aplicada')) {
+      matchedTpl = CURRICULUM_TEMPLATES.informatica_aplicada;
+    } else if (
+      normCourse.includes('informática') ||
+      normCourse.includes('informatica') ||
+      normCourse.includes('computação') ||
+      normCourse.includes('computacao') ||
+      normCourse.includes('software')
+    ) {
+      matchedTpl = CURRICULUM_TEMPLATES.informatica;
+    } else if (
+      normCourse.includes('gestão') ||
+      normCourse.includes('gestao') ||
+      normCourse.includes('economia') ||
+      normCourse.includes('administração') ||
+      normCourse.includes('administracao')
+    ) {
+      matchedTpl = CURRICULUM_TEMPLATES.gestao;
+    }
+
+    if (targetMode === 'local') {
+      const localProfile: StudentProfile = {
+        uid,
+        email,
+        fullName,
+        studentNumber,
+        idDocumentNumber,
+        birthDate,
+        gender,
+        phone,
+        address,
+        photoUrl,
+        provinceId: input.provinceId,
+        provinceName: input.provinceName,
+        districtId: input.districtId,
+        districtName: input.districtName,
+        universityId,
+        universityName,
+        universityAcronym,
+        universityLogoUrl: normalizedProfileFields.universityLogoUrl as string | undefined,
+        facultyId,
+        facultyName,
+        courseId,
+        courseName,
+        academicDegree,
+        courseDurationYears,
+        totalSemesters,
+        admissionYear,
+        regime: (normalizedProfileFields.regime as StudyRegime | undefined) || 'Laboral',
+        passwordHash: normalizedProfileFields.passwordHash as string | undefined,
+        curriculumPlanFileName: normalizedProfileFields.curriculumPlanFileName as string | undefined,
+        curriculumPlanFileUploadedAt: normalizedProfileFields.curriculumPlanFileUploadedAt as string | undefined,
+        currentSemester: 1,
+        curriculumLoaded: Boolean(matchedTpl),
+        courseCompleted: false,
+      };
+
+      const seededCurriculum: CurriculumCourse[] = matchedTpl
+        ? matchedTpl.courses
+            .filter((c) => c.semesterNumber <= totalSemesters)
+            .map((c) => ({
+              id: sanitizeId(`cc_${c.semesterNumber}_${c.code}`),
+              uid,
+              code: c.code.slice(0, 30),
+              name: c.name.slice(0, 160),
+              semesterNumber: Math.round(c.semesterNumber),
+              credits: Number(c.credits),
+              workloadHours: Math.round(c.workloadHours),
+              courseType: c.courseType,
+              prerequisites: c.prerequisites.slice(0, 10),
+            }))
+        : [];
+
+      const initialAudit: AuditLogEntry = {
+        id: `log_${Date.now()}_reg`,
+        uid,
+        action: 'REGISTO_ESTUDANTE',
+        details: `Conta académica criada para ${fullName} (${courseName} - ${universityAcronym}).`,
+        semesterNumber: 1,
+        createdAt: { seconds: Math.floor(Date.now() / 1000) },
+      };
+
+      if (input.passwordHash) {
+        saveStudentCredential({
+          studentNumber,
+          passwordHash: String(input.passwordHash).trim().slice(0, 128),
+          fullName,
+          email,
+          phone,
+          uid,
+          courseName,
+          universityAcronym,
+          lastLoginAt: new Date().toISOString(),
+        });
+      }
+
+      saveLocalWorkspace(uid, {
+        profile: localProfile,
+        curriculum: seededCurriculum,
+        semesters: [],
+        subjects: [],
+        history: [],
+        auditLogs: [initialAudit],
+        uploadedDocuments: [],
+      });
+
+      setLocalStudentUid(uid);
+      setActiveLocalStudentUid(uid);
+      setProfile(localProfile);
+      setCurriculum(seededCurriculum);
+      setSemesters([]);
+      setSubjects([]);
+      setHistory([]);
+      setAuditLogs([initialAudit]);
+      setUploadedDocuments([]);
+      setLoadingData(false);
+      setAwaitingRegistrationConfirm(true);
+      return;
+    }
+
+    // Firebase Firestore path
     const studentRef = doc(db, 'students', uid);
     let docAlreadyExists = false;
     try {
@@ -1629,6 +2063,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       if (docAlreadyExists) {
         await updateDoc(studentRef, {
           ...normalizedProfileFields,
+          email,
           updatedAt: serverTimestamp(),
         });
       } else {
@@ -1659,29 +2094,6 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         universityAcronym,
         lastLoginAt: new Date().toISOString(),
       });
-    }
-
-    // Aplicação automática de plano curricular se o curso estiver registado no sistema
-    const normCourse = courseName.toLowerCase();
-    let matchedTpl = null;
-    if (normCourse.includes('informática aplicada') || normCourse.includes('informatica aplicada')) {
-      matchedTpl = CURRICULUM_TEMPLATES.informatica_aplicada;
-    } else if (
-      normCourse.includes('informática') ||
-      normCourse.includes('informatica') ||
-      normCourse.includes('computação') ||
-      normCourse.includes('computacao') ||
-      normCourse.includes('software')
-    ) {
-      matchedTpl = CURRICULUM_TEMPLATES.informatica;
-    } else if (
-      normCourse.includes('gestão') ||
-      normCourse.includes('gestao') ||
-      normCourse.includes('economia') ||
-      normCourse.includes('administração') ||
-      normCourse.includes('administracao')
-    ) {
-      matchedTpl = CURRICULUM_TEMPLATES.gestao;
     }
 
     if (matchedTpl) {
@@ -1724,58 +2136,156 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    await writeAuditLog(
-      'REGISTO_ESTUDANTE',
-      `Conta académica criada para ${fullName} (${courseName} - ${universityAcronym}).`,
-      1
+    const logId = `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    await setDoc(doc(db, 'students', uid, 'auditLogs', logId), {
+      uid,
+      action: 'REGISTO_ESTUDANTE',
+      details: `Conta académica criada para ${fullName} (${courseName} - ${universityAcronym}).`,
+      semesterNumber: 1,
+      createdAt: serverTimestamp(),
+    }).catch(() => {});
+
+    setAwaitingRegistrationConfirm(true);
+  };
+
+  const registerStudentProfile: AcademicContextValue['registerStudentProfile'] = async (input) => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    await registerStudentProfileForTarget(
+      user.uid,
+      firebaseUser ? 'firebase' : 'local',
+      input
     );
+  };
+
+  const createStudentAccountFromCover: AcademicContextValue['createStudentAccountFromCover'] = async (
+    input,
+    rawPassword
+  ) => {
+    const cleanEmail = (input.email || '').trim();
+    const cleanCode = (input.studentNumber || '').trim().toUpperCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      throw new Error('Introduza um endereço de e-mail válido para criar a conta.');
+    }
+    if (!rawPassword || rawPassword.length < 6) {
+      throw new Error('A senha de acesso deve ter no mínimo 6 caracteres.');
+    }
+
+    const passwordHash = input.passwordHash || (await hashPassword(cleanCode, rawPassword));
+    const enrichedInput = {
+      ...input,
+      email: cleanEmail,
+      studentNumber: cleanCode,
+      passwordHash,
+    };
+
+    setIsRegisteringProfile(true);
+    setAwaitingRegistrationConfirm(true);
+
+    // 1. Try Firebase Email/Password authentication when available on this project/domain
+    try {
+      let fbUid: string | null = null;
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, rawPassword);
+        fbUid = cred.user.uid;
+      } catch (err) {
+        const errCode = (err as { code?: string })?.code || '';
+        if (errCode === 'auth/email-already-in-use') {
+          const signInCred = await signInWithEmailAndPassword(auth, cleanEmail, rawPassword);
+          fbUid = signInCred.user.uid;
+        } else if (
+          errCode === 'auth/operation-not-allowed' ||
+          errCode === 'auth/admin-restricted-operation' ||
+          errCode === 'auth/unauthorized-domain' ||
+          errCode === 'auth/network-request-failed'
+        ) {
+          fbUid = null;
+        } else {
+          throw err;
+        }
+      }
+
+      if (fbUid) {
+        await registerStudentProfileForTarget(fbUid, 'firebase', enrichedInput);
+        return { mode: 'firebase', uid: fbUid };
+      }
+    } catch (err) {
+      const errCode = (err as { code?: string })?.code || '';
+      if (
+        errCode === 'auth/wrong-password' ||
+        errCode === 'auth/invalid-credential'
+      ) {
+        setIsRegisteringProfile(false);
+        setAwaitingRegistrationConfirm(false);
+        throw new Error(
+          'Este endereço de e-mail já está registado com outra senha. Utilize a senha correcta ou outro e-mail.'
+        );
+      }
+      if (
+        errCode &&
+        !['auth/operation-not-allowed', 'auth/admin-restricted-operation', 'auth/unauthorized-domain', 'auth/network-request-failed'].includes(errCode)
+      ) {
+        setIsRegisteringProfile(false);
+        setAwaitingRegistrationConfirm(false);
+        throw err;
+      }
+    }
+
+    // 2. Resilient Local Academic Account (persisted on device without Google OAuth domain dependency)
+    const localUid = makeLocalStudentUid(cleanCode);
+    await registerStudentProfileForTarget(localUid, 'local', enrichedInput);
+    return { mode: 'local', uid: localUid };
   };
 
   const updateStudentProfile: AcademicContextValue['updateStudentProfile'] = async (updates) => {
     if (!user || !profile) throw new Error('Perfil não encontrado.');
     const uid = user.uid;
+    const cleanUpdates: Record<string, unknown> = {};
+    if (updates.fullName !== undefined) cleanUpdates.fullName = updates.fullName.trim().slice(0, 140);
+    if (updates.idDocumentNumber !== undefined) cleanUpdates.idDocumentNumber = updates.idDocumentNumber.trim().slice(0, 40);
+    if (updates.birthDate !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(updates.birthDate.trim())) {
+      cleanUpdates.birthDate = updates.birthDate.trim();
+    }
+    if (updates.gender !== undefined) cleanUpdates.gender = updates.gender;
+    if (updates.phone !== undefined) cleanUpdates.phone = updates.phone.trim().slice(0, 30);
+    if (updates.address !== undefined) cleanUpdates.address = updates.address.trim().slice(0, 250);
+    if (updates.photoUrl !== undefined) {
+      cleanUpdates.photoUrl = updates.photoUrl.length <= 120000 ? updates.photoUrl : '';
+    }
+    if (updates.universityId !== undefined) cleanUpdates.universityId = sanitizeId(updates.universityId);
+    if (updates.universityName !== undefined) cleanUpdates.universityName = updates.universityName.trim().slice(0, 180);
+    if (updates.universityAcronym !== undefined) cleanUpdates.universityAcronym = updates.universityAcronym.trim().slice(0, 24);
+    if (updates.universityLogoUrl !== undefined && updates.universityLogoUrl.length <= 120000) {
+      cleanUpdates.universityLogoUrl = updates.universityLogoUrl;
+    }
+    if (updates.provinceId !== undefined) cleanUpdates.provinceId = updates.provinceId.trim().slice(0, 80);
+    if (updates.provinceName !== undefined) cleanUpdates.provinceName = updates.provinceName.trim().slice(0, 120);
+    if (updates.districtId !== undefined) cleanUpdates.districtId = updates.districtId.trim().slice(0, 80);
+    if (updates.districtName !== undefined) cleanUpdates.districtName = updates.districtName.trim().slice(0, 120);
+    if (updates.facultyId !== undefined) cleanUpdates.facultyId = sanitizeId(updates.facultyId);
+    if (updates.facultyName !== undefined) cleanUpdates.facultyName = updates.facultyName.trim().slice(0, 180);
+    if (updates.courseId !== undefined) cleanUpdates.courseId = sanitizeId(updates.courseId);
+    if (updates.courseName !== undefined) cleanUpdates.courseName = updates.courseName.trim().slice(0, 180);
+    if (updates.academicDegree !== undefined) cleanUpdates.academicDegree = updates.academicDegree.trim().slice(0, 60);
+    if (updates.courseDurationYears !== undefined) {
+      cleanUpdates.courseDurationYears = Math.min(10, Math.max(1, Math.round(Number(updates.courseDurationYears) || 4)));
+    }
+    if (updates.totalSemesters !== undefined) {
+      cleanUpdates.totalSemesters = Math.min(20, Math.max(1, Math.round(Number(updates.totalSemesters) || 8)));
+    }
+    if (updates.admissionYear !== undefined) {
+      cleanUpdates.admissionYear = Math.min(2100, Math.max(1980, Math.round(Number(updates.admissionYear) || new Date().getFullYear())));
+    }
+    if (updates.studentNumber !== undefined) cleanUpdates.studentNumber = updates.studentNumber.trim().toUpperCase().slice(0, 40);
+    if (updates.regime !== undefined) cleanUpdates.regime = updates.regime;
+    if (updates.passwordHash !== undefined) cleanUpdates.passwordHash = updates.passwordHash.trim().slice(0, 128);
+
+    if (!firebaseUser) {
+      setProfile((prev) => (prev ? ({ ...prev, ...cleanUpdates } as StudentProfile) : prev));
+      return;
+    }
+
     const path = `students/${uid}`;
     try {
-      const cleanUpdates: Record<string, unknown> = {};
-      if (updates.fullName !== undefined) cleanUpdates.fullName = updates.fullName.trim().slice(0, 140);
-      if (updates.idDocumentNumber !== undefined) cleanUpdates.idDocumentNumber = updates.idDocumentNumber.trim().slice(0, 40);
-      if (updates.birthDate !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(updates.birthDate.trim())) {
-        cleanUpdates.birthDate = updates.birthDate.trim();
-      }
-      if (updates.gender !== undefined) cleanUpdates.gender = updates.gender;
-      if (updates.phone !== undefined) cleanUpdates.phone = updates.phone.trim().slice(0, 30);
-      if (updates.address !== undefined) cleanUpdates.address = updates.address.trim().slice(0, 250);
-      if (updates.photoUrl !== undefined) {
-        cleanUpdates.photoUrl = updates.photoUrl.length <= 120000 ? updates.photoUrl : '';
-      }
-      if (updates.universityId !== undefined) cleanUpdates.universityId = sanitizeId(updates.universityId);
-      if (updates.universityName !== undefined) cleanUpdates.universityName = updates.universityName.trim().slice(0, 180);
-      if (updates.universityAcronym !== undefined) cleanUpdates.universityAcronym = updates.universityAcronym.trim().slice(0, 24);
-      if (updates.universityLogoUrl !== undefined && updates.universityLogoUrl.length <= 120000) {
-        cleanUpdates.universityLogoUrl = updates.universityLogoUrl;
-      }
-      if (updates.provinceId !== undefined) cleanUpdates.provinceId = updates.provinceId.trim().slice(0, 80);
-      if (updates.provinceName !== undefined) cleanUpdates.provinceName = updates.provinceName.trim().slice(0, 120);
-      if (updates.districtId !== undefined) cleanUpdates.districtId = updates.districtId.trim().slice(0, 80);
-      if (updates.districtName !== undefined) cleanUpdates.districtName = updates.districtName.trim().slice(0, 120);
-      if (updates.facultyId !== undefined) cleanUpdates.facultyId = sanitizeId(updates.facultyId);
-      if (updates.facultyName !== undefined) cleanUpdates.facultyName = updates.facultyName.trim().slice(0, 180);
-      if (updates.courseId !== undefined) cleanUpdates.courseId = sanitizeId(updates.courseId);
-      if (updates.courseName !== undefined) cleanUpdates.courseName = updates.courseName.trim().slice(0, 180);
-      if (updates.academicDegree !== undefined) cleanUpdates.academicDegree = updates.academicDegree.trim().slice(0, 60);
-      if (updates.courseDurationYears !== undefined) {
-        cleanUpdates.courseDurationYears = Math.min(10, Math.max(1, Math.round(Number(updates.courseDurationYears) || 4)));
-      }
-      if (updates.totalSemesters !== undefined) {
-        cleanUpdates.totalSemesters = Math.min(20, Math.max(1, Math.round(Number(updates.totalSemesters) || 8)));
-      }
-      if (updates.admissionYear !== undefined) {
-        cleanUpdates.admissionYear = Math.min(2100, Math.max(1980, Math.round(Number(updates.admissionYear) || new Date().getFullYear())));
-      }
-      if (updates.studentNumber !== undefined) cleanUpdates.studentNumber = updates.studentNumber.trim().toUpperCase().slice(0, 40);
-      if (updates.regime !== undefined) cleanUpdates.regime = updates.regime;
-      if (updates.passwordHash !== undefined) cleanUpdates.passwordHash = updates.passwordHash.trim().slice(0, 128);
-
       await updateDoc(doc(db, 'students', uid), {
         ...cleanUpdates,
         updatedAt: serverTimestamp(),
@@ -1789,17 +2299,77 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     if (!user || !profile) throw new Error('Perfil não encontrado.');
     const uid = user.uid;
     const courseId = sanitizeId(`cc_${course.semesterNumber}_${course.code}_${Date.now().toString(36)}`);
+    const newCourse: CurriculumCourse = {
+      id: courseId,
+      uid,
+      code: course.code.trim().toUpperCase().slice(0, 30),
+      name: course.name.trim().slice(0, 160),
+      semesterNumber: Number(course.semesterNumber),
+      credits: Number(course.credits),
+      workloadHours: Number(course.workloadHours),
+      courseType: course.courseType,
+      prerequisites: course.prerequisites.slice(0, 10),
+    };
+
+    if (!firebaseUser) {
+      setCurriculum((prev) =>
+        [...prev, newCourse].sort((a, b) => a.semesterNumber - b.semesterNumber || a.code.localeCompare(b.code))
+      );
+      if (profile.curriculumLoaded) {
+        const semId = `sem_${course.semesterNumber}`;
+        const existingSem = semesters.find((s) => s.id === semId);
+        if (existingSem && existingSem.status !== 'closed') {
+          const subjectId = sanitizeId(`sub_${course.semesterNumber}_${courseId}`);
+          const newSubj: SemesterSubject = {
+            id: subjectId,
+            uid,
+            semesterId: semId,
+            semesterNumber: Number(course.semesterNumber),
+            curriculumCourseId: courseId,
+            courseCode: newCourse.code,
+            courseName: newCourse.name,
+            credits: newCourse.credits,
+            workloadHours: newCourse.workloadHours,
+            courseType: newCourse.courseType,
+            lecturerName: '',
+            lecturerCategory: '',
+            lecturerContact: '',
+            test1: null,
+            test2: null,
+            assignment: null,
+            seminar: null,
+            practice: null,
+            frequencyGrade: null,
+            normalExamDate: '',
+            normalExamTime: '',
+            normalExamRoom: '',
+            normalExamGrade: null,
+            recurrenceExamDate: '',
+            recurrenceExamTime: '',
+            recurrenceExamRoom: '',
+            recurrenceExamGrade: null,
+            examGrade: null,
+            finalGrade: null,
+            result: 'Pendente',
+            isLocked: false,
+          };
+          setSubjects((prev) => [...prev, newSubj]);
+        }
+      }
+      return;
+    }
+
     const path = `students/${uid}/curriculumCourses/${courseId}`;
     try {
       await setDoc(doc(db, 'students', uid, 'curriculumCourses', courseId), {
         uid,
-        code: course.code.trim().toUpperCase().slice(0, 30),
-        name: course.name.trim().slice(0, 160),
-        semesterNumber: Number(course.semesterNumber),
-        credits: Number(course.credits),
-        workloadHours: Number(course.workloadHours),
-        courseType: course.courseType,
-        prerequisites: course.prerequisites.slice(0, 10),
+        code: newCourse.code,
+        name: newCourse.name,
+        semesterNumber: newCourse.semesterNumber,
+        credits: newCourse.credits,
+        workloadHours: newCourse.workloadHours,
+        courseType: newCourse.courseType,
+        prerequisites: newCourse.prerequisites,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1815,11 +2385,11 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
             semesterId: semId,
             semesterNumber: Number(course.semesterNumber),
             curriculumCourseId: courseId,
-            courseCode: course.code.trim().toUpperCase().slice(0, 30),
-            courseName: course.name.trim().slice(0, 160),
-            credits: Number(course.credits),
-            workloadHours: Number(course.workloadHours),
-            courseType: course.courseType,
+            courseCode: newCourse.code,
+            courseName: newCourse.name,
+            credits: newCourse.credits,
+            workloadHours: newCourse.workloadHours,
+            courseType: newCourse.courseType,
             lecturerName: '',
             lecturerCategory: '',
             lecturerContact: '',
@@ -1853,6 +2423,10 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
 
   const removeCurriculumCourse = async (courseId: string) => {
     if (!user) return;
+    if (!firebaseUser) {
+      setCurriculum((prev) => prev.filter((c) => c.id !== courseId));
+      return;
+    }
     const uid = user.uid;
     const path = `students/${uid}/curriculumCourses/${courseId}`;
     try {
@@ -1865,7 +2439,6 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
   const generateSemestersFromCurriculum = async () => {
     if (!user || !profile) throw new Error('Perfil não encontrado.');
     const uid = user.uid;
-    const batch = writeBatch(db);
 
     const existingSemIds = new Set(semesters.map((s) => s.id));
     const existingSubjCourseIds = new Set(subjects.map((s) => s.curriculumCourseId));
@@ -1875,6 +2448,87 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       ...curriculum.map((c) => c.semesterNumber)
     );
 
+    if (!firebaseUser) {
+      const newSems: SemesterRecord[] = [];
+      for (let semNum = 1; semNum <= totalSems; semNum++) {
+        const semId = `sem_${semNum}`;
+        if (!existingSemIds.has(semId)) {
+          const yearOffset = Math.floor((semNum - 1) / 2);
+          const acadYear = String(profile.admissionYear + yearOffset);
+          const isFirstHalf = semNum % 2 === 1;
+          newSems.push({
+            id: semId,
+            uid,
+            semesterNumber: semNum,
+            academicYear: acadYear,
+            startDate: isFirstHalf ? `${acadYear}-02-01` : `${acadYear}-08-01`,
+            endDate: isFirstHalf ? `${acadYear}-06-30` : `${acadYear}-12-31`,
+            status: 'not_started',
+            rejectionReason: '',
+            enrollmentProof: null,
+            paymentProof: null,
+            examsGenerated: false,
+            validatedAt: '',
+            closedAt: '',
+          });
+        }
+      }
+      const newSubjs: SemesterSubject[] = [];
+      for (const c of curriculum) {
+        if (!existingSubjCourseIds.has(c.id)) {
+          const semId = `sem_${c.semesterNumber}`;
+          const subjId = sanitizeId(`sub_${c.semesterNumber}_${c.id}`);
+          newSubjs.push({
+            id: subjId,
+            uid,
+            semesterId: semId,
+            semesterNumber: c.semesterNumber,
+            curriculumCourseId: c.id,
+            courseCode: c.code,
+            courseName: c.name,
+            credits: c.credits,
+            workloadHours: c.workloadHours,
+            courseType: c.courseType,
+            lecturerName: '',
+            lecturerCategory: '',
+            lecturerContact: '',
+            test1: null,
+            test2: null,
+            assignment: null,
+            seminar: null,
+            practice: null,
+            frequencyGrade: null,
+            normalExamDate: '',
+            normalExamTime: '',
+            normalExamRoom: '',
+            normalExamGrade: null,
+            recurrenceExamDate: '',
+            recurrenceExamTime: '',
+            recurrenceExamRoom: '',
+            recurrenceExamGrade: null,
+            examGrade: null,
+            finalGrade: null,
+            result: 'Pendente',
+            isLocked: false,
+          });
+        }
+      }
+      setSemesters((prev) => [...prev, ...newSems].sort((a, b) => a.semesterNumber - b.semesterNumber));
+      setSubjects((prev) =>
+        [...prev, ...newSubjs].sort(
+          (a, b) => a.semesterNumber - b.semesterNumber || a.courseCode.localeCompare(b.courseCode)
+        )
+      );
+      setProfile((prev) => (prev ? { ...prev, curriculumLoaded: true } : prev));
+      await writeAuditLog(
+        'GERACAO_SEMESTRES',
+        `Gerados automaticamente ${totalSems} semestres e organizadas ${curriculum.length} cadeiras.`,
+        profile.currentSemester
+      );
+      return;
+    }
+
+    const batch = writeBatch(db);
     for (let semNum = 1; semNum <= totalSems; semNum++) {
       const semId = `sem_${semNum}`;
       if (!existingSemIds.has(semId)) {
@@ -2006,6 +2660,48 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     const siblingSemNumber = sem.semesterNumber % 2 === 1 ? sem.semesterNumber + 1 : sem.semesterNumber - 1;
     const siblingSem = semesters.find((s) => s.semesterNumber === siblingSemNumber);
 
+    if (!firebaseUser) {
+      setSemesters((prev) =>
+        prev.map((s) => {
+          if (s.id === semesterId) {
+            return {
+              ...s,
+              academicYear: resolvedYear,
+              startDate: resolvedStart,
+              endDate: resolvedEnd,
+              enrollmentProof,
+              paymentProof,
+              status: 'pending',
+              rejectionReason: '',
+              ...(enrollmentSlip !== undefined ? { enrollmentSlip } : {}),
+            };
+          }
+          if (
+            siblingSem &&
+            s.id === siblingSem.id &&
+            s.status === 'not_started' &&
+            /^\d{4}$/.test(resolvedYear) &&
+            s.academicYear !== resolvedYear
+          ) {
+            const isSiblingFirstHalf = s.semesterNumber % 2 === 1;
+            return {
+              ...s,
+              academicYear: resolvedYear,
+              startDate: isSiblingFirstHalf ? `${resolvedYear}-02-01` : `${resolvedYear}-08-01`,
+              endDate: isSiblingFirstHalf ? `${resolvedYear}-06-30` : `${resolvedYear}-12-31`,
+            };
+          }
+          return s;
+        })
+      );
+      await writeAuditLog(
+        'INSCRICAO_SEMESTRAL',
+        `Submetidos comprovativos de inscrição e pagamento para o ${level}º Nível (${sem.semesterNumber}º Semestre · Ano Lectivo ${resolvedYear}).`,
+        sem.semesterNumber
+      );
+      return;
+    }
+
     const path = `students/${uid}/semesters/${semesterId}`;
     try {
       const batch = writeBatch(db);
@@ -2105,6 +2801,98 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       subjects.filter((s) => s.semesterId === semesterId).map((s) => s.curriculumCourseId)
     );
     const newlyActivatedBacklogs: string[] = [];
+
+    if (!firebaseUser) {
+      const addedSubjects: SemesterSubject[] = [];
+      for (const item of workload.acceptedSubjects) {
+        const c = item.course;
+        if (existingCourseIdsInSem.has(c.id)) continue;
+        const subjId = sanitizeId(`sub_${sem.semesterNumber}_${c.id}`);
+        addedSubjects.push({
+          id: subjId,
+          uid,
+          semesterId,
+          semesterNumber: sem.semesterNumber,
+          curriculumCourseId: c.id,
+          courseCode: c.code,
+          courseName: c.name,
+          credits: c.credits,
+          workloadHours: c.workloadHours,
+          courseType: c.courseType,
+          lecturerName: '',
+          lecturerCategory: '',
+          lecturerContact: '',
+          test1: null,
+          test2: null,
+          assignment: null,
+          seminar: null,
+          practice: null,
+          frequencyGrade: null,
+          normalExamDate: '',
+          normalExamTime: '',
+          normalExamRoom: '',
+          normalExamGrade: null,
+          recurrenceExamDate: '',
+          recurrenceExamTime: '',
+          recurrenceExamRoom: '',
+          recurrenceExamGrade: null,
+          examGrade: null,
+          finalGrade: null,
+          result: 'Pendente',
+          isLocked: false,
+        });
+        existingCourseIdsInSem.add(c.id);
+        newlyActivatedBacklogs.push(c.name);
+      }
+
+      setSemesters((prev) =>
+        prev.map((s) => {
+          if (s.id === semesterId) {
+            return {
+              ...s,
+              academicYear: resolvedYear,
+              startDate: resolvedStart,
+              endDate: resolvedEnd,
+              enrollmentSlip,
+              ...(enrollmentProof ? { enrollmentProof } : {}),
+            };
+          }
+          if (
+            siblingSem &&
+            s.id === siblingSem.id &&
+            s.status === 'not_started' &&
+            /^\d{4}$/.test(resolvedYear) &&
+            s.academicYear !== resolvedYear
+          ) {
+            const isSiblingFirstHalf = s.semesterNumber % 2 === 1;
+            return {
+              ...s,
+              academicYear: resolvedYear,
+              startDate: isSiblingFirstHalf ? `${resolvedYear}-02-01` : `${resolvedYear}-08-01`,
+              endDate: isSiblingFirstHalf ? `${resolvedYear}-06-30` : `${resolvedYear}-12-31`,
+            };
+          }
+          return s;
+        })
+      );
+      if (addedSubjects.length > 0) {
+        setSubjects((prev) =>
+          [...prev, ...addedSubjects].sort(
+            (a, b) => a.semesterNumber - b.semesterNumber || a.courseCode.localeCompare(b.courseCode)
+          )
+        );
+      }
+      await writeAuditLog(
+        'VALIDACAO_ANO_INSCRICAO',
+        `Ficha de inscrição actualizada e ano lectivo ${resolvedYear} confirmado para o ${Math.ceil(sem.semesterNumber / 2)}º Nível (${sem.semesterNumber}º Sem.).${
+          newlyActivatedBacklogs.length > 0
+            ? ` Activadas ${newlyActivatedBacklogs.length} cadeira(s) adicional(is) / em atraso respeitando a carga horária (${workload.totalWorkloadHours}h/${workload.maxWorkloadHours}h).`
+            : ''
+        }`,
+        sem.semesterNumber
+      );
+      return;
+    }
 
     const path = `students/${uid}/semesters/${semesterId}`;
     try {
@@ -2281,6 +3069,80 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     const siblingSemNumber = sem.semesterNumber % 2 === 1 ? sem.semesterNumber + 1 : sem.semesterNumber - 1;
     const siblingSem = semesters.find((s) => s.semesterNumber === siblingSemNumber);
 
+    if (!firebaseUser) {
+      const nowIso = new Date().toISOString();
+      setSemesters((prev) =>
+        prev.map((s) => {
+          if (s.id === semesterId) {
+            return {
+              ...s,
+              status: 'validated',
+              rejectionReason: '',
+              validatedAt: nowIso,
+              examsGenerated: true,
+            };
+          }
+          if (
+            siblingSem &&
+            s.id === siblingSem.id &&
+            s.status === 'not_started' &&
+            /^\d{4}$/.test(sem.academicYear) &&
+            s.academicYear !== sem.academicYear
+          ) {
+            const isSiblingFirstHalf = s.semesterNumber % 2 === 1;
+            return {
+              ...s,
+              academicYear: sem.academicYear,
+              startDate: isSiblingFirstHalf ? `${sem.academicYear}-02-01` : `${sem.academicYear}-08-01`,
+              endDate: isSiblingFirstHalf ? `${sem.academicYear}-06-30` : `${sem.academicYear}-12-31`,
+            };
+          }
+          return s;
+        })
+      );
+      setSubjects((prev) => {
+        const updatedExisting = prev.map((s) => {
+          const sched = scheduleById.get(s.id);
+          return sched
+            ? {
+                ...s,
+                normalExamDate: sched.normalExamDate,
+                normalExamTime: sched.normalExamTime,
+                normalExamRoom: sched.normalExamRoom,
+                recurrenceExamDate: sched.recurrenceExamDate,
+                recurrenceExamTime: sched.recurrenceExamTime,
+                recurrenceExamRoom: sched.recurrenceExamRoom,
+              }
+            : s;
+        });
+        const extras = extraSubjectsToCreate.map((extra) => {
+          const sched = scheduleById.get(extra.id);
+          return {
+            ...extra,
+            normalExamDate: sched?.normalExamDate || '',
+            normalExamTime: sched?.normalExamTime || '',
+            normalExamRoom: sched?.normalExamRoom || '',
+            recurrenceExamDate: sched?.recurrenceExamDate || '',
+            recurrenceExamTime: sched?.recurrenceExamTime || '',
+            recurrenceExamRoom: sched?.recurrenceExamRoom || '',
+          };
+        });
+        return [...updatedExisting, ...extras].sort(
+          (a, b) => a.semesterNumber - b.semesterNumber || a.courseCode.localeCompare(b.courseCode)
+        );
+      });
+      await writeAuditLog(
+        'VALIDACAO_SEMESTRE',
+        `Semestre ${sem.semesterNumber}º (${Math.ceil(sem.semesterNumber / 2)}º Nível · Ano ${sem.academicYear}) validado com sucesso. Disponibilizadas ${semSubjects.length} cadeiras${
+          extraSubjectsToCreate.length > 0
+            ? ` (incluindo ${extraSubjectsToCreate.length} em atraso / multi-nível da ficha)`
+            : ''
+        } e gerados horários de exame sem conflitos.`,
+        sem.semesterNumber
+      );
+      return;
+    }
+
     const batch = writeBatch(db);
     batch.update(doc(db, 'students', uid, 'semesters', semesterId), {
       status: 'validated',
@@ -2384,6 +3246,20 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Indique o motivo da rejeição documental (mínimo 3 caracteres).');
     }
 
+    if (!firebaseUser) {
+      setSemesters((prev) =>
+        prev.map((s) =>
+          s.id === semesterId ? { ...s, status: 'rejected', rejectionReason: cleanReason.slice(0, 400) } : s
+        )
+      );
+      await writeAuditLog(
+        'REJEICAO_INSCRICAO',
+        `Inscrição do ${sem.semesterNumber}º Semestre rejeitada: ${cleanReason}`,
+        sem.semesterNumber
+      );
+      return;
+    }
+
     const path = `students/${uid}/semesters/${semesterId}`;
     try {
       await updateDoc(doc(db, 'students', uid, 'semesters', semesterId), {
@@ -2433,6 +3309,22 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       );
     }
 
+    if (!firebaseUser) {
+      setSubjects((prev) =>
+        prev.map((s) =>
+          s.id === subjectId
+            ? {
+                ...s,
+                lecturerName: lecturerName.trim().slice(0, 140),
+                lecturerCategory: lecturerCategory.trim().slice(0, 80),
+                lecturerContact: lecturerContact.trim().slice(0, 120),
+              }
+            : s
+        )
+      );
+      return;
+    }
+
     const path = `students/${user.uid}/semesterSubjects/${subjectId}`;
     try {
       await updateDoc(doc(db, 'students', user.uid, 'semesterSubjects', subjectId), {
@@ -2474,6 +3366,34 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    if (!firebaseUser) {
+      setSubjects((prev) =>
+        prev.map((s) => {
+          if (s.id !== subjectId) return s;
+          if (examType === 'normal') {
+            const cleanDate = date.slice(0, 10);
+            const autoRecurrenceDate = addDaysToYMD(cleanDate, RECURRENCE_DELAY_DAYS);
+            return {
+              ...s,
+              normalExamDate: cleanDate,
+              normalExamTime: time.trim().slice(0, 25),
+              normalExamRoom: room.trim().slice(0, 40),
+              recurrenceExamDate: autoRecurrenceDate || s.recurrenceExamDate,
+              recurrenceExamTime: s.recurrenceExamTime || time.trim().slice(0, 25),
+              recurrenceExamRoom: s.recurrenceExamRoom || room.trim().slice(0, 40),
+            };
+          }
+          return {
+            ...s,
+            recurrenceExamDate: date.slice(0, 10),
+            recurrenceExamTime: time.trim().slice(0, 25),
+            recurrenceExamRoom: room.trim().slice(0, 40),
+          };
+        })
+      );
+      return;
+    }
+
     const path = `students/${user.uid}/semesterSubjects/${subjectId}`;
     try {
       if (examType === 'normal') {
@@ -2509,6 +3429,31 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     }
     const semSubjects = subjects.filter((s) => s.semesterId === semesterId);
     const schedules = generateConflictFreeExamSchedule(semSubjects, sem.endDate, profile?.regime);
+
+    if (!firebaseUser) {
+      const schedMap = new Map(schedules.map((sc) => [sc.subjectId, sc]));
+      setSubjects((prev) =>
+        prev.map((s) => {
+          const sched = schedMap.get(s.id);
+          return sched
+            ? {
+                ...s,
+                normalExamDate: sched.normalExamDate,
+                normalExamTime: sched.normalExamTime,
+                normalExamRoom: sched.normalExamRoom,
+                recurrenceExamDate: sched.recurrenceExamDate,
+                recurrenceExamTime: sched.recurrenceExamTime,
+                recurrenceExamRoom: sched.recurrenceExamRoom,
+              }
+            : s;
+        })
+      );
+      setSemesters((prev) =>
+        prev.map((s) => (s.id === semesterId ? { ...s, examsGenerated: true } : s))
+      );
+      return;
+    }
+
     const batch = writeBatch(db);
     for (const sched of schedules) {
       batch.update(doc(db, 'students', user.uid, 'semesterSubjects', sched.subjectId), {
@@ -2607,6 +3552,41 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     const backlogCount = allToSchedule.filter((s) => isUnresolvedBacklog(s)).length;
     const levelSet = new Set(allToSchedule.map((s) => Math.ceil(s.semesterNumber / 2)));
 
+    if (!firebaseUser) {
+      const schedMap = new Map(schedules.map((sc) => [sc.subjectId, sc]));
+      const activeIdSet = new Set(activeSemesters.map((s) => s.id));
+      setSubjects((prev) =>
+        prev.map((s) => {
+          const sched = schedMap.get(s.id);
+          return sched
+            ? {
+                ...s,
+                normalExamDate: sched.normalExamDate,
+                normalExamTime: sched.normalExamTime,
+                normalExamRoom: sched.normalExamRoom,
+                recurrenceExamDate: sched.recurrenceExamDate,
+                recurrenceExamTime: sched.recurrenceExamTime,
+                recurrenceExamRoom: sched.recurrenceExamRoom,
+              }
+            : s;
+        })
+      );
+      setSemesters((prev) =>
+        prev.map((s) => (activeIdSet.has(s.id) ? { ...s, examsGenerated: true } : s))
+      );
+      const maxSemNum = Math.max(...activeSemesters.map((s) => s.semesterNumber));
+      await writeAuditLog(
+        'GERACAO_HORARIO_COMPLETO',
+        `Horário completo gerado para ${schedules.length} cadeira(s) em ${levelSet.size} nível(is) (${backlogCount} em atraso). Recorrência agendada exactamente ${RECURRENCE_DELAY_DAYS} dias após cada Exame Normal.`,
+        maxSemNum
+      );
+      return {
+        scheduledCount: schedules.length,
+        backlogCount,
+        levelCount: levelSet.size,
+      };
+    }
+
     // Commit in safe chunks (< 450 ops per Firestore batch)
     const operations: Array<{ type: 'subject' | 'semester'; id: string; payload: Record<string, unknown> }> = [];
     for (const sched of schedules) {
@@ -2682,6 +3662,31 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
 
     const isBacklog = isBacklogSubjectAttempt(subj, curriculum, subjects, history);
     const computed = computeSubjectGrades({ ...scores, isBacklog });
+
+    if (!firebaseUser) {
+      setSubjects((prev) =>
+        prev.map((s) =>
+          s.id === subjectId
+            ? {
+                ...s,
+                test1: isBacklog ? null : scores.test1,
+                test2: isBacklog ? null : scores.test2,
+                assignment: isBacklog ? null : scores.assignment,
+                seminar: isBacklog ? null : scores.seminar,
+                practice: isBacklog ? null : scores.practice,
+                frequencyGrade: isBacklog ? null : computed.frequencyGrade,
+                normalExamGrade: scores.normalExamGrade,
+                recurrenceExamGrade: scores.recurrenceExamGrade,
+                examGrade: computed.examGrade,
+                finalGrade: computed.finalGrade,
+                result: computed.result,
+              }
+            : s
+        )
+      );
+      return;
+    }
+
     const path = `students/${user.uid}/semesterSubjects/${subjectId}`;
     try {
       await updateDoc(doc(db, 'students', user.uid, 'semesterSubjects', subjectId), {
@@ -2731,8 +3736,61 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       );
     }
 
-    const batch = writeBatch(db);
     const nowIso = new Date().toISOString();
+    const nextSemester = Math.min(profile.totalSemesters, sem.semesterNumber + 1);
+    const closedCountAfter = semesters.filter((x) => x.status === 'closed' || x.id === semesterId).length;
+    const courseCompleted = closedCountAfter >= profile.totalSemesters;
+
+    if (!firebaseUser) {
+      const semSubjIds = new Set(semSubjects.map((s) => s.id));
+      const newHistEntries: AcademicHistoryEntry[] = semSubjects.map((s) => ({
+        id: sanitizeId(`hist_${sem.semesterNumber}_${s.id}`),
+        uid,
+        semesterId,
+        semesterNumber: sem.semesterNumber,
+        academicYear: sem.academicYear,
+        courseCode: s.courseCode,
+        courseName: s.courseName,
+        credits: s.credits,
+        lecturerName: s.lecturerName,
+        frequencyGrade: s.frequencyGrade ?? s.finalGrade ?? 0,
+        examGrade: s.examGrade ?? s.finalGrade ?? 0,
+        finalGrade: s.finalGrade ?? 0,
+        result: s.result === 'Pendente' ? (s.finalGrade! >= 9.5 ? 'Aprovado' : 'Reprovado') : s.result,
+      }));
+      setSemesters((prev) =>
+        prev.map((s) => (s.id === semesterId ? { ...s, status: 'closed', closedAt: nowIso } : s))
+      );
+      setSubjects((prev) =>
+        prev.map((s) => (semSubjIds.has(s.id) ? { ...s, isLocked: true } : s))
+      );
+      setHistory((prev) => {
+        const newIds = new Set(newHistEntries.map((h) => h.id));
+        return [...prev.filter((h) => !newIds.has(h.id)), ...newHistEntries].sort(
+          (a, b) => a.semesterNumber - b.semesterNumber || a.courseCode.localeCompare(b.courseCode)
+        );
+      });
+      setProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              currentSemester: courseCompleted
+                ? prev.totalSemesters
+                : Math.max(prev.currentSemester, nextSemester),
+              courseCompleted,
+            }
+          : prev
+      );
+      setSelectedSemesterNumber(courseCompleted ? profile.totalSemesters : nextSemester);
+      await writeAuditLog(
+        'ENCERRAMENTO_SEMESTRE',
+        `${sem.semesterNumber}º Semestre (${sem.academicYear}) encerrado com ${semSubjects.length} cadeiras gravadas no histórico permanente.`,
+        sem.semesterNumber
+      );
+      return;
+    }
+
+    const batch = writeBatch(db);
 
     // 1. Close semester
     batch.update(doc(db, 'students', uid, 'semesters', semesterId), {
@@ -2770,10 +3828,6 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     }
 
     // 3. Advance current semester or complete course
-    const nextSemester = Math.min(profile.totalSemesters, sem.semesterNumber + 1);
-    const closedCountAfter = semesters.filter((x) => x.status === 'closed' || x.id === semesterId).length;
-    const courseCompleted = closedCountAfter >= profile.totalSemesters;
-
     batch.update(doc(db, 'students', uid), {
       currentSemester: courseCompleted ? profile.totalSemesters : Math.max(profile.currentSemester, nextSemester),
       courseCompleted,
@@ -2821,6 +3875,205 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     let skippedClosedCount = 0;
     let semestersActivated = 0;
     const touchedSemesters: number[] = [];
+
+    if (!firebaseUser) {
+      const nextSemMap = new Map(semesters.map((s) => [s.id, s]));
+      const nextSubjMap = new Map(subjects.map((s) => [s.id, s]));
+
+      for (const [semNum, semEntries] of Array.from(entriesBySemester.entries()).sort((a, b) => a[0] - b[0])) {
+        const semId = `sem_${semNum}`;
+        const existingSem = nextSemMap.get(semId);
+        if (existingSem?.status === 'closed') {
+          skippedClosedCount += semEntries.length;
+          continue;
+        }
+        const yearOffset = Math.floor((semNum - 1) / 2);
+        const fallbackYear = String(profile.admissionYear + yearOffset);
+        const entryYear = semEntries.find((e) => e.academicYear && /^\d{4}/.test(e.academicYear.trim()))?.academicYear;
+        const detectedYearValid =
+          detectedAcademicYear && /^\d{4}/.test(detectedAcademicYear.trim())
+            ? detectedAcademicYear.trim()
+            : '';
+        const resolvedYear = (
+          entryYear ||
+          detectedYearValid ||
+          existingSem?.academicYear ||
+          fallbackYear
+        )
+          .trim()
+          .slice(0, 20);
+
+        if (!existingSem) {
+          const isFirstHalf = semNum % 2 === 1;
+          const baseYear = /^\d{4}/.test(resolvedYear) ? resolvedYear.slice(0, 4) : fallbackYear;
+          nextSemMap.set(semId, {
+            id: semId,
+            uid,
+            semesterNumber: semNum,
+            academicYear: resolvedYear,
+            startDate: isFirstHalf ? `${baseYear}-02-01` : `${baseYear}-08-01`,
+            endDate: isFirstHalf ? `${baseYear}-06-30` : `${baseYear}-12-31`,
+            status: 'validated',
+            rejectionReason: '',
+            enrollmentProof: null,
+            paymentProof: null,
+            officialImportProof: proofMeta,
+            examsGenerated: false,
+            validatedAt: nowIso,
+            closedAt: '',
+          });
+          semestersActivated += 1;
+        } else {
+          if (existingSem.status !== 'validated') semestersActivated += 1;
+          nextSemMap.set(semId, {
+            ...existingSem,
+            academicYear: resolvedYear,
+            status: 'validated',
+            rejectionReason: '',
+            officialImportProof: proofMeta,
+            validatedAt: existingSem.validatedAt || nowIso,
+          });
+        }
+
+        touchedSemesters.push(semNum);
+        const importedCourseIds = new Set<string>();
+
+        for (const entry of semEntries) {
+          const c = entry.curriculumCourse;
+          importedCourseIds.add(c.id);
+          const existingSubj =
+            subjByCourseId.get(c.id) ||
+            subjects.find(
+              (s) =>
+                s.semesterNumber === semNum &&
+                (s.courseCode.toUpperCase() === c.code.toUpperCase() ||
+                  s.courseName.toLowerCase() === c.name.toLowerCase())
+            );
+          if (existingSubj) {
+            if (existingSubj.isLocked) {
+              skippedClosedCount += 1;
+              continue;
+            }
+            nextSubjMap.set(existingSubj.id, {
+              ...existingSubj,
+              frequencyGrade: entry.frequencyGrade,
+              normalExamGrade: entry.normalExamGrade,
+              recurrenceExamGrade: entry.recurrenceExamGrade,
+              examGrade: entry.examGrade,
+              finalGrade: entry.finalGrade,
+              result: entry.result,
+            });
+          } else {
+            const subjId = sanitizeId(`sub_${semNum}_${c.id}`);
+            nextSubjMap.set(subjId, {
+              id: subjId,
+              uid,
+              semesterId: semId,
+              semesterNumber: semNum,
+              curriculumCourseId: c.id,
+              courseCode: c.code,
+              courseName: c.name,
+              credits: c.credits,
+              workloadHours: c.workloadHours,
+              courseType: c.courseType,
+              lecturerName: '',
+              lecturerCategory: '',
+              lecturerContact: '',
+              test1: null,
+              test2: null,
+              assignment: null,
+              seminar: null,
+              practice: null,
+              frequencyGrade: entry.frequencyGrade,
+              normalExamDate: '',
+              normalExamTime: '',
+              normalExamRoom: '',
+              normalExamGrade: entry.normalExamGrade,
+              recurrenceExamDate: '',
+              recurrenceExamTime: '',
+              recurrenceExamRoom: '',
+              recurrenceExamGrade: entry.recurrenceExamGrade,
+              examGrade: entry.examGrade,
+              finalGrade: entry.finalGrade,
+              result: entry.result,
+              isLocked: false,
+            });
+          }
+          updatedCount += 1;
+        }
+
+        const siblingCourses = curriculum.filter(
+          (c) => c.semesterNumber === semNum && !importedCourseIds.has(c.id)
+        );
+        for (const c of siblingCourses) {
+          const alreadyExists =
+            subjByCourseId.has(c.id) ||
+            subjects.some(
+              (s) =>
+                s.semesterNumber === semNum &&
+                (s.courseCode.toUpperCase() === c.code.toUpperCase() ||
+                  s.courseName.toLowerCase() === c.name.toLowerCase())
+            );
+          if (alreadyExists) continue;
+          const subjId = sanitizeId(`sub_${semNum}_${c.id}`);
+          nextSubjMap.set(subjId, {
+            id: subjId,
+            uid,
+            semesterId: semId,
+            semesterNumber: semNum,
+            curriculumCourseId: c.id,
+            courseCode: c.code,
+            courseName: c.name,
+            credits: c.credits,
+            workloadHours: c.workloadHours,
+            courseType: c.courseType,
+            lecturerName: '',
+            lecturerCategory: '',
+            lecturerContact: '',
+            test1: null,
+            test2: null,
+            assignment: null,
+            seminar: null,
+            practice: null,
+            frequencyGrade: null,
+            normalExamDate: '',
+            normalExamTime: '',
+            normalExamRoom: '',
+            normalExamGrade: null,
+            recurrenceExamDate: '',
+            recurrenceExamTime: '',
+            recurrenceExamRoom: '',
+            recurrenceExamGrade: null,
+            examGrade: null,
+            finalGrade: null,
+            result: 'Pendente',
+            isLocked: false,
+          });
+        }
+      }
+
+      setSemesters(Array.from(nextSemMap.values()).sort((a, b) => a.semesterNumber - b.semesterNumber));
+      setSubjects(
+        Array.from(nextSubjMap.values()).sort(
+          (a, b) => a.semesterNumber - b.semesterNumber || a.courseCode.localeCompare(b.courseCode)
+        )
+      );
+      if (touchedSemesters.length > 0) {
+        const maxTouched = Math.max(...touchedSemesters);
+        if (maxTouched > (profile.currentSemester || 1)) {
+          setProfile((prev) =>
+            prev ? { ...prev, currentSemester: Math.min(prev.totalSemesters, maxTouched) } : prev
+          );
+        }
+        setSelectedSemesterNumber(maxTouched);
+      }
+      await writeAuditLog(
+        'IMPORTACAO_DECLARACAO_NOTAS',
+        `Declaração "${proofMeta.fileName}" alocada: ${updatedCount} cadeiras actualizadas em ${touchedSemesters.length} semestre(s) activado(s).`,
+        touchedSemesters[touchedSemesters.length - 1] || selectedSemesterNumber
+      );
+      return { updatedCount, skippedClosedCount, semestersActivated, touchedSemesters };
+    }
 
     let batch = writeBatch(db);
     let opsInBatch = 0;
@@ -3127,6 +4380,142 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     let lecturersUpdated = 0;
     const touchedSemesters: number[] = [];
 
+    if (!firebaseUser) {
+      const nextSemMap = new Map(semesters.map((s) => [s.id, s]));
+      const nextSubjMap = new Map(subjects.map((s) => [s.id, s]));
+
+      for (const [semNum, semCourses] of Array.from(bySemester.entries()).sort((a, b) => a[0] - b[0])) {
+        const semId = `sem_${semNum}`;
+        const existingSem = nextSemMap.get(semId);
+        if (existingSem?.status === 'closed') {
+          skippedClosedCount += semCourses.length;
+          continue;
+        }
+        const yearOffset = Math.floor((semNum - 1) / 2);
+        const fallbackYear = String(profile.admissionYear + yearOffset);
+        const resolvedYear = (
+          existingSem?.academicYear ||
+          (detectedAcademicYear && /^\d{4}/.test(detectedAcademicYear.trim()) ? detectedAcademicYear : '') ||
+          fallbackYear
+        )
+          .trim()
+          .slice(0, 20);
+
+        if (!existingSem) {
+          const isFirstHalf = semNum % 2 === 1;
+          const baseYear = /^\d{4}/.test(resolvedYear) ? resolvedYear.slice(0, 4) : fallbackYear;
+          nextSemMap.set(semId, {
+            id: semId,
+            uid,
+            semesterNumber: semNum,
+            academicYear: resolvedYear,
+            startDate: isFirstHalf ? `${baseYear}-02-01` : `${baseYear}-08-01`,
+            endDate: isFirstHalf ? `${baseYear}-06-30` : `${baseYear}-12-31`,
+            status: 'validated',
+            rejectionReason: '',
+            enrollmentProof: null,
+            paymentProof: null,
+            officialImportProof: proofMeta,
+            examsGenerated: true,
+            validatedAt: nowIso,
+            closedAt: '',
+          });
+        } else {
+          nextSemMap.set(semId, {
+            ...existingSem,
+            academicYear: resolvedYear,
+            status: 'validated',
+            rejectionReason: '',
+            officialImportProof: proofMeta,
+            validatedAt: existingSem.validatedAt || nowIso,
+            examsGenerated: true,
+          });
+        }
+
+        touchedSemesters.push(semNum);
+        for (const item of semCourses) {
+          const c = item.curriculumCourse;
+          const existingSubj =
+            subjByCourseId.get(c.id) ||
+            subjects.find(
+              (s) =>
+                s.semesterNumber === semNum &&
+                (s.courseCode.toUpperCase() === c.code.toUpperCase() ||
+                  s.courseName.toLowerCase() === c.name.toLowerCase())
+            );
+          if (existingSubj) {
+            if (existingSubj.isLocked) {
+              skippedClosedCount += 1;
+              continue;
+            }
+            if (item.lecturerName) lecturersUpdated += 1;
+            nextSubjMap.set(existingSubj.id, {
+              ...existingSubj,
+              lecturerName: item.lecturerName || existingSubj.lecturerName,
+              lecturerCategory: item.lecturerCategory || existingSubj.lecturerCategory,
+              lecturerContact: item.lecturerContact || existingSubj.lecturerContact,
+              normalExamDate: item.normalExamDate || existingSubj.normalExamDate,
+              normalExamTime: item.normalExamTime || existingSubj.normalExamTime,
+              normalExamRoom: item.normalExamRoom || existingSubj.normalExamRoom,
+              recurrenceExamDate: item.recurrenceExamDate || existingSubj.recurrenceExamDate,
+              recurrenceExamTime: item.recurrenceExamTime || existingSubj.recurrenceExamTime,
+              recurrenceExamRoom: item.recurrenceExamRoom || existingSubj.recurrenceExamRoom,
+            });
+          } else {
+            const subjId = sanitizeId(`sub_${semNum}_${c.id}`);
+            if (item.lecturerName) lecturersUpdated += 1;
+            nextSubjMap.set(subjId, {
+              id: subjId,
+              uid,
+              semesterId: semId,
+              semesterNumber: semNum,
+              curriculumCourseId: c.id,
+              courseCode: c.code,
+              courseName: c.name,
+              credits: c.credits,
+              workloadHours: c.workloadHours,
+              courseType: c.courseType,
+              lecturerName: item.lecturerName || '',
+              lecturerCategory: item.lecturerCategory || '',
+              lecturerContact: item.lecturerContact || '',
+              test1: null,
+              test2: null,
+              assignment: null,
+              seminar: null,
+              practice: null,
+              frequencyGrade: null,
+              normalExamDate: item.normalExamDate || '',
+              normalExamTime: item.normalExamTime || '',
+              normalExamRoom: item.normalExamRoom || '',
+              normalExamGrade: null,
+              recurrenceExamDate: item.recurrenceExamDate || '',
+              recurrenceExamTime: item.recurrenceExamTime || '',
+              recurrenceExamRoom: item.recurrenceExamRoom || '',
+              recurrenceExamGrade: null,
+              examGrade: null,
+              finalGrade: null,
+              result: 'Pendente',
+              isLocked: false,
+            });
+          }
+          updatedCount += 1;
+        }
+      }
+
+      setSemesters(Array.from(nextSemMap.values()).sort((a, b) => a.semesterNumber - b.semesterNumber));
+      setSubjects(
+        Array.from(nextSubjMap.values()).sort(
+          (a, b) => a.semesterNumber - b.semesterNumber || a.courseCode.localeCompare(b.courseCode)
+        )
+      );
+      await writeAuditLog(
+        'IMPORTACAO_CALENDARIO_EXAMES',
+        `Calendário "${proofMeta.fileName}" importado: ${updatedCount} cadeiras actualizadas e ${lecturersUpdated} docente(s) afixados.`,
+        touchedSemesters[0] || selectedSemesterNumber
+      );
+      return { updatedCount, skippedClosedCount, lecturersUpdated };
+    }
+
     let batch = writeBatch(db);
     let opsInBatch = 0;
 
@@ -3314,6 +4703,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
   const value: AcademicContextValue = {
     authReady,
     user,
+    isLocalSession,
     loadingData,
     profile,
     curriculum,
@@ -3335,6 +4725,8 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     setIsCredentialsConfirmed,
     isRegisteringProfile,
     setIsRegisteringProfile,
+    awaitingRegistrationConfirm,
+    setAwaitingRegistrationConfirm,
     authError,
     clearAuthError,
     confirmCredentials,
@@ -3346,6 +4738,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     createFaculty,
     createCourse,
     registerStudentProfile,
+    createStudentAccountFromCover,
     updateStudentProfile,
     addCurriculumCourse,
     loadCurriculumTemplate,

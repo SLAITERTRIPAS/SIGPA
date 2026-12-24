@@ -57,7 +57,7 @@ function formatMessageTime(createdAt: unknown): string {
 }
 
 export function CourseChatView() {
-  const { user, profile, subjects, curriculum, selectedSemesterNumber } = useAcademic();
+  const { user, isLocalSession, profile, subjects, curriculum, selectedSemesterNumber } = useAcademic();
 
   const [messages, setMessages] = useState<CourseChatMessage[]>([]);
   const [loadingRoom, setLoadingRoom] = useState(true);
@@ -126,6 +126,19 @@ export function CourseChatView() {
   // Initialize room doc if missing before subscribing to messages
   useEffect(() => {
     if (!user || !profile) return;
+    if (isLocalSession) {
+      try {
+        const raw = localStorage.getItem(`sigpa_local_chat_v1_${roomId}`);
+        const parsed = raw ? (JSON.parse(raw) as CourseChatMessage[]) : [];
+        setMessages(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        setMessages([]);
+      }
+      setRoomInitialized(true);
+      setLoadingRoom(false);
+      return;
+    }
+
     let cancelled = false;
     setLoadingRoom(true);
     setRoomInitialized(false);
@@ -165,11 +178,11 @@ export function CourseChatView() {
     return () => {
       cancelled = true;
     };
-  }, [user, profile, roomId]);
+  }, [user, isLocalSession, profile, roomId]);
 
   // Subscribe to real-time messages once room exists
   useEffect(() => {
-    if (!user || !profile || !roomInitialized) return;
+    if (!user || !profile || !roomInitialized || isLocalSession) return;
 
     const messagesPath = `courseChats/${roomId}/messages`;
     const q = query(
@@ -194,7 +207,7 @@ export function CourseChatView() {
     );
 
     return () => unsub();
-  }, [user, profile, roomId, roomInitialized]);
+  }, [user, isLocalSession, profile, roomId, roomInitialized]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -253,6 +266,35 @@ export function CourseChatView() {
     setError(null);
     setSending(true);
     try {
+      if (isLocalSession) {
+        const localMsg: CourseChatMessage = {
+          id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          roomId,
+          uid: user.uid,
+          senderName: effectiveSenderName,
+          senderRole,
+          senderCode: effectiveSenderCode,
+          courseName: profile.courseName.slice(0, 180),
+          universityAcronym: (profile.universityAcronym || 'UNI').slice(0, 24),
+          channel: selectedChannel.slice(0, 120) || 'Geral do Curso',
+          text: trimmed.slice(0, 1500),
+          isSmsAlert,
+          createdAt: { seconds: Math.floor(Date.now() / 1000) },
+        };
+        setMessages((prev) => {
+          const next = [...prev, localMsg].slice(-120);
+          try {
+            localStorage.setItem(`sigpa_local_chat_v1_${roomId}`, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+        setMessageText('');
+        setIsSmsAlert(false);
+        return;
+      }
+
       const batch = writeBatch(db);
       const roomRef = doc(db, 'courseChats', roomId);
       const msgRef = doc(collection(db, 'courseChats', roomId, 'messages'));
@@ -306,6 +348,18 @@ export function CourseChatView() {
   };
 
   const handleDeleteMessage = async (messageId: string) => {
+    if (isLocalSession) {
+      setMessages((prev) => {
+        const next = prev.filter((m) => m.id !== messageId);
+        try {
+          localStorage.setItem(`sigpa_local_chat_v1_${roomId}`, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'courseChats', roomId, 'messages', messageId));
     } catch (err) {

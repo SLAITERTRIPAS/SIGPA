@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Building2,
   CheckCircle2,
@@ -20,31 +21,48 @@ import { GenderType, StudyRegime } from '../types/academic';
 import { compressImageToAvatarDataUrl, compressImageToLogoDataUrl } from '../utils/fileStorage';
 import { MOZAMBIQUE_PROVINCES_DISTRICTS } from '../data/mozambiqueProvinces';
 import { CURRICULUM_TEMPLATES } from '../data/institutionsCatalog';
-import { hashPassword } from '../utils/studentAuth';
+import { formatAuthError, hashPassword } from '../utils/studentAuth';
 import { InstitutionLogo } from './InstitutionLogo';
 
-export function StudentOnboarding() {
+interface StudentOnboardingProps {
+  coverMode?: boolean;
+  onCancelCoverMode?: () => void;
+}
+
+export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: StudentOnboardingProps = {}) {
   const {
     user,
+    profile,
     universities,
     createUniversity,
     createFaculty,
     createCourse,
     registerStudentProfile,
+    createStudentAccountFromCover,
     confirmCredentials,
     setIsCredentialsConfirmed,
     setIsRegisteringProfile,
+    awaitingRegistrationConfirm,
+    setAwaitingRegistrationConfirm,
     logout,
   } = useAcademic();
 
   const [fullName, setFullName] = useState(user?.displayName || '');
   const [studentNumber, setStudentNumber] = useState('');
+  const [email, setEmail] = useState(user?.email || '');
   const [accessPassword, setAccessPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
+  useEffect(() => {
+    if (user?.email && !email) {
+      setEmail(user.email);
+    }
+  }, [user?.email, email]);
+
   // Fluxo de confirmação obrigatória de credenciais após registo
-  const [isRegisteredWaitingConfirm, setIsRegisteredWaitingConfirm] = useState(false);
+  const [localWaitingConfirm, setLocalWaitingConfirm] = useState(false);
+  const isRegisteredWaitingConfirm = awaitingRegistrationConfirm || (Boolean(profile) && localWaitingConfirm);
   const [reconfirmCode, setReconfirmCode] = useState('');
   const [reconfirmPassword, setReconfirmPassword] = useState('');
   const [showReconfirmPassword, setShowReconfirmPassword] = useState(false);
@@ -398,6 +416,10 @@ export function StudentOnboarding() {
 
     if (fullName.trim().length < 2) return setError('Indique o nome completo.');
     if (studentNumber.trim().length < 2) return setError('Indique o código de estudante.');
+    const cleanEmail = (email || user?.email || '').trim();
+    if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.length < 5) {
+      return setError('Indique um endereço de e-mail válido.');
+    }
     if (accessPassword.length < 6) {
       return setError('A senha de acesso deve ter no mínimo 6 caracteres.');
     }
@@ -431,7 +453,7 @@ export function StudentOnboarding() {
     try {
       const passwordHash = await hashPassword(studentNumber, accessPassword);
 
-      await registerStudentProfile({
+      const profilePayload = {
         fullName: fullName.trim(),
         studentNumber: studentNumber.trim().toUpperCase(),
         passwordHash,
@@ -439,7 +461,7 @@ export function StudentOnboarding() {
         birthDate,
         gender,
         phone: phone.trim(),
-        email: user?.email || '',
+        email: cleanEmail,
         address: address.trim(),
         photoUrl,
         provinceId: selectedProvince.id,
@@ -461,17 +483,24 @@ export function StudentOnboarding() {
         regime: selectedRegime,
         curriculumPlanFileName: curriculumPlanFile?.name,
         curriculumPlanFileUploadedAt: curriculumPlanFile?.uploadedAt,
-      });
+      };
+
+      if (!user) {
+        await createStudentAccountFromCover(profilePayload, accessPassword);
+      } else {
+        await registerStudentProfile(profilePayload);
+      }
 
       setSubmitting(false);
-      // Ativa a tela de confirmação de credenciais após o registo (Regra solicitada pelo utilizador)
-      setIsRegisteredWaitingConfirm(true);
+      setLocalWaitingConfirm(true);
+      setAwaitingRegistrationConfirm(true);
       setReconfirmCode('');
       setReconfirmPassword('');
       setReconfirmError(null);
     } catch (err) {
       setIsRegisteringProfile(false);
-      setError(err instanceof Error ? err.message : 'Erro ao gravar registo.');
+      setAwaitingRegistrationConfirm(false);
+      setError(formatAuthError(err));
       setSubmitting(false);
     }
   };
@@ -489,6 +518,8 @@ export function StudentOnboarding() {
       if (ok) {
         setIsCredentialsConfirmed(true);
         setIsRegisteringProfile(false);
+        setAwaitingRegistrationConfirm(false);
+        setLocalWaitingConfirm(false);
       } else {
         setReconfirmError('Código do estudante ou senha incorrectos. Recoloque as credenciais que configurou durante o registo.');
         setConfirmingCredentials(false);
@@ -586,14 +617,25 @@ export function StudentOnboarding() {
             <span className="text-lg font-semibold text-slate-900">SIGPA · Percurso Académico</span>
           </div>
           <div className="flex items-center gap-4">
-            <span className="text-xs text-slate-500 hidden sm:inline">{user?.email}</span>
-            <button
-              type="button"
-              onClick={logout}
-              className="text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Terminar Sessão
-            </button>
+            {user?.email && <span className="text-xs text-slate-500 hidden sm:inline">{user.email}</span>}
+            {coverMode && onCancelCoverMode ? (
+              <button
+                type="button"
+                onClick={onCancelCoverMode}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Voltar ao Login</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={logout}
+                className="text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Terminar Sessão
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -743,13 +785,19 @@ export function StudentOnboarding() {
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                    E-mail verificado
+                    E-mail {user?.email && !coverMode ? 'verificado' : 'institucional ou pessoal *'}
                   </label>
                   <input
                     type="email"
-                    disabled
-                    value={user?.email || ''}
-                    className="w-full px-3.5 py-2.5 text-sm bg-slate-100 text-slate-600 border border-slate-200 rounded-lg"
+                    required
+                    maxLength={150}
+                    disabled={Boolean(user?.email && !coverMode)}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Ex: estudante@uem.ac.mz"
+                    className={`w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-blue-900 ${
+                      user?.email && !coverMode ? 'bg-slate-100 text-slate-600' : 'bg-white text-slate-900'
+                    }`}
                   />
                 </div>
 
