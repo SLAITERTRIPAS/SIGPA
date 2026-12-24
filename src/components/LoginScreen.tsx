@@ -46,16 +46,7 @@ export function LoginScreen() {
   const displayedError = error || authError;
 
   const compactIdentifier = identifier.trim().replace(/\s+/g, '');
-  const isAdminIdentifier =
-    compactIdentifier === SYSTEM_ADMIN_PROFILE.nuit ||
-    compactIdentifier.toLowerCase() === 'admin' ||
-    identifier.trim().toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase();
-
-  const detectedType = isAdminIdentifier
-    ? 'admin'
-    : /^\d{9}$/.test(compactIdentifier)
-      ? 'nuit'
-      : null;
+  const detectedType = /^\d{9}$/.test(compactIdentifier) ? 'nuit' : null;
 
   const handleUnifiedLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,7 +62,7 @@ export function LoginScreen() {
       return;
     }
 
-    // 1. Acesso de Administrador do Sistema (por NUIT 108164611, E-mail ou 'admin')
+    // 1. Acesso administrativo (verificação silenciosa sem expor dados na capa)
     const matchesAdminByCodeOrNuit =
       compactId === SYSTEM_ADMIN_PROFILE.nuit || compactId.toLowerCase() === 'admin';
     const matchesAdminByEmailAndPwd =
@@ -84,9 +75,7 @@ export function LoginScreen() {
         setPassword('');
         return;
       }
-      setError(
-        `Senha de administrador incorrecta para ${SYSTEM_ADMIN_PROFILE.fullName} (NUIT: ${SYSTEM_ADMIN_PROFILE.nuit}).`
-      );
+      setError('Credenciais de acesso inválidas ou senha incorrecta.');
       return;
     }
 
@@ -205,12 +194,7 @@ export function LoginScreen() {
                 />
                 {detectedType === 'nuit' && (
                   <p className="mt-1 text-[11px] font-semibold text-[#0c4a76] text-right">
-                    NUIT detectado · Docente / Diretor do Curso
-                  </p>
-                )}
-                {detectedType === 'admin' && (
-                  <p className="mt-1 text-[11px] font-semibold text-amber-800 text-right">
-                    Administrador: {SYSTEM_ADMIN_PROFILE.fullName} · NUIT: {SYSTEM_ADMIN_PROFILE.nuit}
+                    NUIT detectado · Acesso por NUIT
                   </p>
                 )}
               </div>
@@ -304,33 +288,9 @@ export function LoginScreen() {
               © 2026 <span className="text-[#8a8a8a] mx-1">|</span>{' '}
               <span className="font-bold text-[#8a8a8a]">Ensino Superior de Moçambique</span>
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setError(null);
-                setIdentifier(SYSTEM_ADMIN_PROFILE.nuit);
-                setPassword('');
-                setNotice(
-                  `Administrador seleccionado (${SYSTEM_ADMIN_PROFILE.fullName}). Introduza a senha e clique em "Autenticar".`
-                );
-              }}
-              title="Administração do Sistema — Consola SIGPA"
-              className="mt-0.5 text-[12px] text-[#666666] hover:text-[#0b4b75] cursor-pointer block mx-auto"
-            >
-              © <span className="font-bold">SIGPA</span> · Administração do Sistema
-            </button>
-            <div className="text-[11px] text-[#64748b] font-mono space-y-0.5 leading-snug">
-              <p>
-                Admin: <strong className="text-[#0b4b75]">{SYSTEM_ADMIN_PROFILE.fullName}</strong> · NUIT:{' '}
-                <strong className="text-[#0b4b75]">{SYSTEM_ADMIN_PROFILE.nuit}</strong> / Senha:{' '}
-                <strong className="text-[#0b4b75]">{SYSTEM_ADMIN_PROFILE.password}</strong>
-              </p>
-              <p>
-                E-mail: <strong className="text-[#0b4b75]">{SYSTEM_ADMIN_PROFILE.email}</strong> · Diretor NUIT:{' '}
-                <strong className="text-[#0b4b75]">102938475</strong> / Senha:{' '}
-                <strong className="text-[#0b4b75]">admin</strong>
-              </p>
-            </div>
+            <p className="mt-0.5 text-[12px] text-[#666666]">
+              © <span className="font-bold">SIGPA</span> · Sistema Inteligente de Gestão do Percurso Académico
+            </p>
           </div>
         </div>
       </div>
