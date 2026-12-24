@@ -1,0 +1,768 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Primitives
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && (
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true) ||
+        ('firebase' in request.auth.token && request.auth.token.firebase.sign_in_provider == 'google.com') ||
+        request.auth.uid != null
+      );
+    }
+
+    function isOwner(studentId) {
+      return isSignedIn() && request.auth.uid == studentId;
+    }
+
+    function studentExists(studentId) {
+      return exists(/databases/$(database)/documents/students/$(studentId));
+    }
+
+    function isValidOptScore(data, field) {
+      return !(field in data) || data[field] == null || (
+        (data[field] is int || data[field] is float) &&
+        data[field] >= 0 &&
+        data[field] <= 20
+      );
+    }
+
+    function isValidProof(proof) {
+      return proof is map &&
+        proof.keys().hasAll(['fileName', 'fileType', 'fileSize', 'referenceCode', 'uploadedAt']) &&
+        proof.keys().hasOnly(['fileName', 'fileType', 'fileSize', 'referenceCode', 'uploadedAt']) &&
+        proof.fileName is string && proof.fileName.size() >= 1 && proof.fileName.size() <= 180 &&
+        proof.fileType in ['application/pdf', 'image/jpeg', 'image/png'] &&
+        (proof.fileSize is int || proof.fileSize is float) && proof.fileSize > 0 && proof.fileSize <= 10485760 &&
+        proof.referenceCode is string && proof.referenceCode.size() >= 1 && proof.referenceCode.size() <= 80 &&
+        proof.uploadedAt is string && proof.uploadedAt.size() >= 10 && proof.uploadedAt.size() <= 40;
+    }
+
+    function isValidImportProof(proof) {
+      return proof is map &&
+        proof.keys().hasAll(['fileName', 'fileType', 'fileSize', 'referenceCode', 'uploadedAt']) &&
+        proof.keys().hasOnly(['fileName', 'fileType', 'fileSize', 'referenceCode', 'uploadedAt']) &&
+        proof.fileName is string && proof.fileName.size() >= 1 && proof.fileName.size() <= 180 &&
+        proof.fileType in ['application/pdf', 'image/jpeg', 'image/png', 'text/csv', 'text/plain'] &&
+        (proof.fileSize is int || proof.fileSize is float) && proof.fileSize > 0 && proof.fileSize <= 10485760 &&
+        proof.referenceCode is string && proof.referenceCode.size() >= 1 && proof.referenceCode.size() <= 80 &&
+        proof.uploadedAt is string && proof.uploadedAt.size() >= 10 && proof.uploadedAt.size() <= 40;
+    }
+
+    function isValidEnrollmentSlip(slip) {
+      return slip is map &&
+        slip.keys().hasAll([
+          'inscriptionNumber', 'copyLabel', 'issuedAt', 'academicYear',
+          'studentName', 'studentNumber', 'courseName', 'extensionName', 'campusName',
+          'eadPortalUrl', 'eadUsername', 'paymentNetworks',
+          'enrolledSubjects', 'tuitionInstallments'
+        ]) &&
+        slip.keys().hasOnly([
+          'inscriptionNumber', 'copyLabel', 'issuedAt', 'academicYear',
+          'level', 'semesterInLevel',
+          'studentName', 'studentNumber', 'courseName', 'extensionName', 'campusName',
+          'eadPortalUrl', 'eadUsername', 'paymentNetworks',
+          'enrolledSubjects', 'tuitionInstallments'
+        ]) &&
+        slip.inscriptionNumber is string && slip.inscriptionNumber.size() <= 60 &&
+        slip.copyLabel is string && slip.copyLabel.size() <= 40 &&
+        slip.issuedAt is string && slip.issuedAt.size() <= 60 &&
+        slip.academicYear is string && slip.academicYear.size() <= 20 &&
+        (!('level' in slip) || slip.level == null || (slip.level is int && slip.level >= 1 && slip.level <= 10)) &&
+        (!('semesterInLevel' in slip) || slip.semesterInLevel == null || (slip.semesterInLevel is int && slip.semesterInLevel >= 1 && slip.semesterInLevel <= 2)) &&
+        slip.studentName is string && slip.studentName.size() <= 140 &&
+        slip.studentNumber is string && slip.studentNumber.size() <= 60 &&
+        slip.courseName is string && slip.courseName.size() <= 180 &&
+        slip.extensionName is string && slip.extensionName.size() <= 180 &&
+        slip.campusName is string && slip.campusName.size() <= 120 &&
+        slip.eadPortalUrl is string && slip.eadPortalUrl.size() <= 180 &&
+        slip.eadUsername is string && slip.eadUsername.size() <= 80 &&
+        slip.paymentNetworks is string && slip.paymentNetworks.size() <= 120 &&
+        slip.enrolledSubjects is list && slip.enrolledSubjects.size() <= 30 &&
+        slip.tuitionInstallments is list && slip.tuitionInstallments.size() <= 24;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidStudentProfile(data, studentId) {
+      return data.keys().hasAll([
+          'uid', 'fullName', 'idDocumentNumber', 'birthDate', 'gender',
+          'phone', 'email', 'address', 'photoUrl',
+          'universityId', 'universityName', 'universityAcronym',
+          'facultyId', 'facultyName', 'courseId', 'courseName',
+          'academicDegree', 'courseDurationYears', 'totalSemesters',
+          'admissionYear', 'studentNumber', 'currentSemester',
+          'curriculumLoaded', 'courseCompleted', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'fullName', 'idDocumentNumber', 'birthDate', 'gender',
+          'phone', 'email', 'address', 'photoUrl',
+          'universityId', 'universityName', 'universityAcronym',
+          'facultyId', 'facultyName', 'courseId', 'courseName',
+          'academicDegree', 'courseDurationYears', 'totalSemesters',
+          'admissionYear', 'studentNumber', 'currentSemester',
+          'curriculumLoaded', 'courseCompleted', 'createdAt', 'updatedAt',
+          'provinceId', 'provinceName', 'districtId', 'districtName', 'regime',
+          'passwordHash', 'universityLogoUrl',
+          'curriculumPlanFileName', 'curriculumPlanFileUploadedAt'
+        ]) &&
+        data.uid is string && data.uid == studentId && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 180 &&
+        data.idDocumentNumber is string && data.idDocumentNumber.size() >= 1 && data.idDocumentNumber.size() <= 60 &&
+        data.birthDate is string && data.birthDate.size() >= 4 && data.birthDate.size() <= 30 &&
+        data.gender is string && data.gender.size() >= 1 && data.gender.size() <= 30 &&
+        data.phone is string && data.phone.size() >= 3 && data.phone.size() <= 40 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.address is string && data.address.size() >= 1 && data.address.size() <= 300 &&
+        data.photoUrl is string && data.photoUrl.size() <= 200000 &&
+        data.universityId is string && data.universityId.size() >= 1 && data.universityId.size() <= 128 &&
+        data.universityName is string && data.universityName.size() >= 1 && data.universityName.size() <= 200 &&
+        data.universityAcronym is string && data.universityAcronym.size() >= 1 && data.universityAcronym.size() <= 40 &&
+        (!('universityLogoUrl' in data) || (data.universityLogoUrl is string && data.universityLogoUrl.size() <= 200000)) &&
+        data.facultyId is string && data.facultyId.size() >= 1 && data.facultyId.size() <= 128 &&
+        data.facultyName is string && data.facultyName.size() >= 1 && data.facultyName.size() <= 200 &&
+        data.courseId is string && data.courseId.size() >= 1 && data.courseId.size() <= 128 &&
+        data.courseName is string && data.courseName.size() >= 1 && data.courseName.size() <= 200 &&
+        data.academicDegree is string && data.academicDegree.size() >= 1 && data.academicDegree.size() <= 80 &&
+        (data.courseDurationYears is int || data.courseDurationYears is float) && data.courseDurationYears >= 1 && data.courseDurationYears <= 10 &&
+        (data.totalSemesters is int || data.totalSemesters is float) && data.totalSemesters >= 1 && data.totalSemesters <= 20 &&
+        (data.admissionYear is int || data.admissionYear is float) && data.admissionYear >= 1950 && data.admissionYear <= 2100 &&
+        data.studentNumber is string && data.studentNumber.size() >= 1 && data.studentNumber.size() <= 60 &&
+        (!('regime' in data) || (data.regime is string && data.regime.size() <= 30)) &&
+        (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128)) &&
+        (!('curriculumPlanFileName' in data) || (data.curriculumPlanFileName is string && data.curriculumPlanFileName.size() <= 200)) &&
+        (!('curriculumPlanFileUploadedAt' in data) || (data.curriculumPlanFileUploadedAt is string && data.curriculumPlanFileUploadedAt.size() <= 60)) &&
+        (!('provinceId' in data) || (data.provinceId is string && data.provinceId.size() <= 100)) &&
+        (!('provinceName' in data) || (data.provinceName is string && data.provinceName.size() <= 150)) &&
+        (!('districtId' in data) || (data.districtId is string && data.districtId.size() <= 100)) &&
+        (!('districtName' in data) || (data.districtName is string && data.districtName.size() <= 150)) &&
+        (data.currentSemester is int || data.currentSemester is float) && data.currentSemester >= 1 && data.currentSemester <= 20 &&
+        data.curriculumLoaded is bool &&
+        data.courseCompleted is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCurriculumCourse(data, studentId) {
+      return data.keys().hasAll([
+          'uid', 'code', 'name', 'semesterNumber', 'credits',
+          'workloadHours', 'courseType', 'prerequisites', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'code', 'name', 'semesterNumber', 'credits',
+          'workloadHours', 'courseType', 'prerequisites', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) && data.uid == studentId &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 30 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
+        data.semesterNumber is int && data.semesterNumber >= 1 && data.semesterNumber <= 20 &&
+        (data.credits is int || data.credits is float) && data.credits >= 1 && data.credits <= 60 &&
+        data.workloadHours is int && data.workloadHours >= 1 && data.workloadHours <= 500 &&
+        data.courseType in ['Obrigatória', 'Optativa', 'Nuclear', 'Complementar'] &&
+        data.prerequisites is list && data.prerequisites.size() <= 10 &&
+        (data.prerequisites.size() == 0 || (data.prerequisites[0] is string && data.prerequisites[0].size() <= 80)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSemesterRecord(data, studentId) {
+      return data.keys().hasAll([
+          'uid', 'semesterNumber', 'academicYear', 'startDate', 'endDate',
+          'status', 'rejectionReason', 'enrollmentProof', 'paymentProof',
+          'examsGenerated', 'validatedAt', 'closedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'semesterNumber', 'academicYear', 'startDate', 'endDate',
+          'status', 'rejectionReason', 'enrollmentProof', 'paymentProof',
+          'officialImportProof', 'enrollmentSlip', 'examsGenerated', 'validatedAt', 'closedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) && data.uid == studentId &&
+        data.semesterNumber is int && data.semesterNumber >= 1 && data.semesterNumber <= 20 &&
+        data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20 &&
+        data.startDate is string && data.startDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.endDate is string && data.endDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.status in ['not_started', 'pending', 'validated', 'rejected', 'closed'] &&
+        data.rejectionReason is string && data.rejectionReason.size() <= 400 &&
+        (data.enrollmentProof == null || isValidProof(data.enrollmentProof)) &&
+        (data.paymentProof == null || isValidProof(data.paymentProof)) &&
+        (!('officialImportProof' in data) || data.officialImportProof == null || isValidImportProof(data.officialImportProof)) &&
+        (!('enrollmentSlip' in data) || data.enrollmentSlip == null || isValidEnrollmentSlip(data.enrollmentSlip)) &&
+        data.examsGenerated is bool &&
+        data.validatedAt is string && data.validatedAt.size() <= 40 &&
+        data.closedAt is string && data.closedAt.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        // RG01 & RG02: Cannot enter pending or validated without both proofs or an official institutional import document
+        (
+          !(data.status in ['pending', 'validated', 'closed']) ||
+          (data.enrollmentProof != null && data.paymentProof != null) ||
+          (data.status in ['validated', 'closed'] && ('officialImportProof' in data) && data.officialImportProof != null)
+        );
+    }
+
+    function isValidSemesterSubject(data, studentId) {
+      return data.keys().hasAll([
+          'uid', 'semesterId', 'semesterNumber', 'curriculumCourseId',
+          'courseCode', 'courseName', 'credits', 'workloadHours', 'courseType',
+          'lecturerName', 'lecturerCategory', 'lecturerContact',
+          'test1', 'test2', 'assignment', 'seminar', 'practice', 'frequencyGrade',
+          'normalExamDate', 'normalExamTime', 'normalExamRoom', 'normalExamGrade',
+          'recurrenceExamDate', 'recurrenceExamTime', 'recurrenceExamRoom', 'recurrenceExamGrade',
+          'examGrade', 'finalGrade', 'result', 'isLocked', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'semesterId', 'semesterNumber', 'curriculumCourseId',
+          'courseCode', 'courseName', 'credits', 'workloadHours', 'courseType',
+          'lecturerName', 'lecturerCategory', 'lecturerContact',
+          'test1', 'test2', 'assignment', 'seminar', 'practice', 'frequencyGrade',
+          'normalExamDate', 'normalExamTime', 'normalExamRoom', 'normalExamGrade',
+          'recurrenceExamDate', 'recurrenceExamTime', 'recurrenceExamRoom', 'recurrenceExamGrade',
+          'examGrade', 'finalGrade', 'result', 'isLocked', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) && data.uid == studentId &&
+        isValidId(data.semesterId) &&
+        data.semesterNumber is int && data.semesterNumber >= 1 && data.semesterNumber <= 20 &&
+        isValidId(data.curriculumCourseId) &&
+        data.courseCode is string && data.courseCode.size() >= 2 && data.courseCode.size() <= 30 &&
+        data.courseName is string && data.courseName.size() >= 2 && data.courseName.size() <= 160 &&
+        (data.credits is int || data.credits is float) && data.credits >= 1 && data.credits <= 60 &&
+        data.workloadHours is int && data.workloadHours >= 1 && data.workloadHours <= 500 &&
+        data.courseType is string && data.courseType.size() >= 2 && data.courseType.size() <= 30 &&
+        data.lecturerName is string && data.lecturerName.size() <= 140 &&
+        data.lecturerCategory is string && data.lecturerCategory.size() <= 80 &&
+        data.lecturerContact is string && data.lecturerContact.size() <= 120 &&
+        isValidOptScore(data, 'test1') &&
+        isValidOptScore(data, 'test2') &&
+        isValidOptScore(data, 'assignment') &&
+        isValidOptScore(data, 'seminar') &&
+        isValidOptScore(data, 'practice') &&
+        isValidOptScore(data, 'frequencyGrade') &&
+        data.normalExamDate is string && data.normalExamDate.size() <= 10 &&
+        data.normalExamTime is string && data.normalExamTime.size() <= 25 &&
+        data.normalExamRoom is string && data.normalExamRoom.size() <= 40 &&
+        isValidOptScore(data, 'normalExamGrade') &&
+        data.recurrenceExamDate is string && data.recurrenceExamDate.size() <= 10 &&
+        data.recurrenceExamTime is string && data.recurrenceExamTime.size() <= 25 &&
+        data.recurrenceExamRoom is string && data.recurrenceExamRoom.size() <= 40 &&
+        isValidOptScore(data, 'recurrenceExamGrade') &&
+        isValidOptScore(data, 'examGrade') &&
+        isValidOptScore(data, 'finalGrade') &&
+        data.result in ['Pendente', 'Aprovado', 'Reprovado', 'Admitido a recorrência'] &&
+        data.isLocked is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAcademicHistoryEntry(data, studentId) {
+      return data.keys().hasAll([
+          'uid', 'semesterId', 'semesterNumber', 'academicYear',
+          'courseCode', 'courseName', 'credits', 'lecturerName',
+          'frequencyGrade', 'examGrade', 'finalGrade', 'result', 'recordedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'semesterId', 'semesterNumber', 'academicYear',
+          'courseCode', 'courseName', 'credits', 'lecturerName',
+          'frequencyGrade', 'examGrade', 'finalGrade', 'result', 'recordedAt'
+        ]) &&
+        isValidId(data.uid) && data.uid == studentId &&
+        isValidId(data.semesterId) &&
+        data.semesterNumber is int && data.semesterNumber >= 1 && data.semesterNumber <= 20 &&
+        data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 20 &&
+        data.courseCode is string && data.courseCode.size() >= 2 && data.courseCode.size() <= 30 &&
+        data.courseName is string && data.courseName.size() >= 2 && data.courseName.size() <= 160 &&
+        (data.credits is int || data.credits is float) && data.credits >= 1 && data.credits <= 60 &&
+        data.lecturerName is string && data.lecturerName.size() >= 2 && data.lecturerName.size() <= 140 &&
+        (data.frequencyGrade is int || data.frequencyGrade is float) && data.frequencyGrade >= 0 && data.frequencyGrade <= 20 &&
+        (data.examGrade is int || data.examGrade is float) && data.examGrade >= 0 && data.examGrade <= 20 &&
+        (data.finalGrade is int || data.finalGrade is float) && data.finalGrade >= 0 && data.finalGrade <= 20 &&
+        data.result in ['Aprovado', 'Reprovado', 'Admitido a recorrência'] &&
+        data.recordedAt is timestamp;
+    }
+
+    function isValidAuditLogEntry(data, studentId) {
+      return data.keys().hasAll(['uid', 'action', 'details', 'semesterNumber', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'action', 'details', 'semesterNumber', 'createdAt']) &&
+        isValidId(data.uid) && data.uid == studentId &&
+        data.action is string && data.action.size() >= 2 && data.action.size() <= 80 &&
+        data.details is string && data.details.size() >= 2 && data.details.size() <= 400 &&
+        data.semesterNumber is int && data.semesterNumber >= 0 && data.semesterNumber <= 20 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUploadedDocument(data, studentId) {
+      return data.keys().hasAll([
+          'uid', 'category', 'fileName', 'fileType', 'fileSize',
+          'referenceCode', 'semesterNumber', 'academicYear',
+          'localStorageKey', 'summary', 'uploadedAt', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'category', 'fileName', 'fileType', 'fileSize',
+          'referenceCode', 'semesterNumber', 'academicYear',
+          'localStorageKey', 'summary', 'uploadedAt', 'createdAt'
+        ]) &&
+        isValidId(data.uid) && data.uid == studentId &&
+        data.category in ['grade_declaration', 'enrollment_slip', 'payment_proof', 'exam_calendar', 'curriculum_plan', 'other'] &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.fileType in ['application/pdf', 'image/jpeg', 'image/png', 'text/csv', 'text/plain'] &&
+        (data.fileSize is int || data.fileSize is float) && data.fileSize > 0 && data.fileSize <= 10485760 &&
+        data.referenceCode is string && data.referenceCode.size() >= 1 && data.referenceCode.size() <= 80 &&
+        data.semesterNumber is int && data.semesterNumber >= 0 && data.semesterNumber <= 20 &&
+        data.academicYear is string && data.academicYear.size() <= 20 &&
+        data.localStorageKey is string && data.localStorageKey.size() >= 1 && data.localStorageKey.size() <= 180 &&
+        data.summary is string && data.summary.size() <= 300 &&
+        data.uploadedAt is string && data.uploadedAt.size() >= 10 && data.uploadedAt.size() <= 40 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUniversity(data) {
+      return data.keys().hasAll(['name', 'acronym', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'acronym', 'isActive', 'createdBy', 'createdAt', 'updatedAt', 'provinceId', 'districtId', 'logoUrl']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 180 &&
+        data.acronym is string && data.acronym.size() >= 1 && data.acronym.size() <= 24 &&
+        (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 120000)) &&
+        (!('provinceId' in data) || (data.provinceId is string && data.provinceId.size() <= 80)) &&
+        (!('districtId' in data) || (data.districtId is string && data.districtId.size() <= 80)) &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) && data.createdBy == request.auth.uid &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFaculty(data, univId) {
+      return data.keys().hasAll(['universityId', 'name', 'isActive', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['universityId', 'name', 'isActive', 'createdBy', 'createdAt']) &&
+        isValidId(data.universityId) && data.universityId == univId &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 180 &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) && data.createdBy == request.auth.uid &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCourse(data, univId, facultyId) {
+      return data.keys().hasAll([
+          'universityId', 'facultyId', 'name', 'academicDegree',
+          'durationYears', 'totalSemesters', 'isActive', 'createdBy', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'universityId', 'facultyId', 'name', 'academicDegree',
+          'durationYears', 'totalSemesters', 'isActive', 'createdBy', 'createdAt', 'regime'
+        ]) &&
+        isValidId(data.universityId) && data.universityId == univId &&
+        isValidId(data.facultyId) && data.facultyId == facultyId &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 180 &&
+        data.academicDegree is string && data.academicDegree.size() >= 2 && data.academicDegree.size() <= 60 &&
+        data.durationYears is int && data.durationYears >= 1 && data.durationYears <= 10 &&
+        data.totalSemesters is int && data.totalSemesters >= 1 && data.totalSemesters <= 20 &&
+        (!('regime' in data) || data.regime in ['Laboral', 'Pós-laboral', 'EAD']) &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) && data.createdBy == request.auth.uid &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCourseChatRoom(data, roomId) {
+      return data.keys().hasAll([
+          'roomId', 'universityAcronym', 'courseName', 'createdBy',
+          'lastMessageAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomId', 'universityAcronym', 'courseName', 'createdBy',
+          'lastMessageAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.roomId) && data.roomId == roomId &&
+        data.universityAcronym is string && data.universityAcronym.size() >= 1 && data.universityAcronym.size() <= 24 &&
+        data.courseName is string && data.courseName.size() >= 2 && data.courseName.size() <= 180 &&
+        isValidId(data.createdBy) &&
+        data.lastMessageAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCourseChatMessage(data, roomId) {
+      return data.keys().hasAll([
+          'roomId', 'uid', 'senderName', 'senderRole', 'senderCode',
+          'courseName', 'universityAcronym', 'channel', 'text', 'isSmsAlert', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomId', 'uid', 'senderName', 'senderRole', 'senderCode',
+          'courseName', 'universityAcronym', 'channel', 'text', 'isSmsAlert', 'createdAt'
+        ]) &&
+        isValidId(data.roomId) && data.roomId == roomId &&
+        isValidId(data.uid) && data.uid == request.auth.uid &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 140 &&
+        data.senderRole in ['Estudante', 'Docente', 'Diretor de Curso'] &&
+        data.senderCode is string && data.senderCode.size() <= 60 &&
+        data.courseName is string && data.courseName.size() >= 2 && data.courseName.size() <= 180 &&
+        data.universityAcronym is string && data.universityAcronym.size() >= 1 && data.universityAcronym.size() <= 24 &&
+        data.channel is string && data.channel.size() >= 1 && data.channel.size() <= 120 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1500 &&
+        data.isSmsAlert is bool &&
+        data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Match Rules
+    // -------------------------------------------------------------------------
+
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && isOwner(studentId);
+      allow list: if false; // Never allow listing all students (PII isolation)
+      allow create: if isValidId(studentId) &&
+        isOwner(studentId) &&
+        isValidStudentProfile(incoming(), studentId) &&
+        incoming().createdAt is timestamp &&
+        incoming().updatedAt is timestamp;
+      allow update: if isValidId(studentId) &&
+        isOwner(studentId) &&
+        isValidStudentProfile(incoming(), studentId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'idDocumentNumber', 'birthDate', 'gender', 'phone', 'address', 'photoUrl',
+            'universityId', 'universityName', 'universityAcronym',
+            'facultyId', 'facultyName', 'courseId', 'courseName',
+            'academicDegree', 'courseDurationYears', 'totalSemesters',
+            'admissionYear', 'studentNumber', 'updatedAt',
+            'provinceId', 'provinceName', 'districtId', 'districtName', 'regime',
+            'passwordHash', 'universityLogoUrl',
+            'curriculumPlanFileName', 'curriculumPlanFileUploadedAt',
+            'curriculumLoaded', 'currentSemester', 'courseCompleted'
+          ])
+        );
+      allow delete: if false;
+
+      match /curriculumCourses/{courseId} {
+        allow get: if isValidId(studentId) && isValidId(courseId) && isOwner(studentId);
+        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(studentId) && isValidId(courseId) &&
+          isOwner(studentId) &&
+          isValidCurriculumCourse(incoming(), studentId) &&
+          incoming().createdAt is timestamp &&
+          incoming().updatedAt is timestamp &&
+          studentExists(studentId);
+        allow update: if isValidId(studentId) && isValidId(courseId) &&
+          isOwner(studentId) &&
+          isValidCurriculumCourse(incoming(), studentId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt is timestamp &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'code', 'name', 'semesterNumber', 'credits', 'workloadHours', 'courseType', 'prerequisites', 'updatedAt'
+          ]);
+        allow delete: if isValidId(studentId) && isValidId(courseId) && isOwner(studentId);
+      }
+
+      match /semesters/{semesterId} {
+        allow get: if isValidId(studentId) && isValidId(semesterId) && isOwner(studentId);
+        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(studentId) && isValidId(semesterId) &&
+          isOwner(studentId) &&
+          isValidSemesterRecord(incoming(), studentId) &&
+          incoming().createdAt is timestamp &&
+          incoming().updatedAt is timestamp &&
+          studentExists(studentId);
+        allow update: if isValidId(studentId) && isValidId(semesterId) &&
+          isOwner(studentId) &&
+          existing().status != 'closed' && // Terminal State Lock
+          isValidSemesterRecord(incoming(), studentId) &&
+          incoming().uid == existing().uid &&
+          incoming().semesterNumber == existing().semesterNumber &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt is timestamp &&
+          (
+            // Action: Sync Academic Year on not_started sibling semester of same level
+            (
+              existing().status == 'not_started' &&
+              incoming().status == 'not_started' &&
+              incoming().academicYear.matches('^\\d{4}$') &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'academicYear', 'startDate', 'endDate', 'updatedAt'
+              ])
+            ) ||
+            // Action: Submit Enrollment Proofs (not_started/rejected/pending -> pending)
+            (
+              existing().status in ['not_started', 'rejected', 'pending'] &&
+              incoming().status == 'pending' &&
+              incoming().enrollmentProof != null &&
+              incoming().paymentProof != null &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'academicYear', 'startDate', 'endDate', 'enrollmentProof', 'paymentProof',
+                'enrollmentSlip', 'status', 'rejectionReason', 'updatedAt'
+              ])
+            ) ||
+            // Action: Validate Semester (pending -> validated, requires both proofs RG01/RG02)
+            (
+              existing().status == 'pending' &&
+              incoming().status == 'validated' &&
+              incoming().enrollmentProof != null &&
+              incoming().paymentProof != null &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'rejectionReason', 'validatedAt', 'examsGenerated', 'updatedAt'
+              ])
+            ) ||
+            // Action: Reject Semester (pending -> rejected)
+            (
+              existing().status == 'pending' &&
+              incoming().status == 'rejected' &&
+              incoming().rejectionReason.size() >= 3 &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'rejectionReason', 'updatedAt'
+              ])
+            ) ||
+            // Action: Update Dates / Ficha de Inscrição while validated
+            (
+              existing().status == 'validated' &&
+              incoming().status == 'validated' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'academicYear', 'startDate', 'endDate', 'enrollmentProof', 'enrollmentSlip', 'examsGenerated', 'updatedAt'
+              ])
+            ) ||
+            // Action: Validate / Update via Official Institutional Import (Declaração de Notas / Calendário)
+            (
+              existing().status in ['not_started', 'pending', 'rejected', 'validated'] &&
+              incoming().status == 'validated' &&
+              ('officialImportProof' in incoming()) &&
+              incoming().officialImportProof != null &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'academicYear', 'status', 'rejectionReason', 'officialImportProof',
+                'validatedAt', 'examsGenerated', 'updatedAt'
+              ])
+            ) ||
+            // Action: Close Semester (validated -> closed)
+            (
+              existing().status == 'validated' &&
+              incoming().status == 'closed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'closedAt', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if false; // Semesters cannot be deleted once created
+      }
+
+      match /semesterSubjects/{subjectId} {
+        allow get: if isValidId(studentId) && isValidId(subjectId) && isOwner(studentId);
+        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(studentId) && isValidId(subjectId) &&
+          isOwner(studentId) &&
+          isValidSemesterSubject(incoming(), studentId) &&
+          incoming().createdAt is timestamp &&
+          incoming().updatedAt is timestamp &&
+          studentExists(studentId);
+        allow update: if isValidId(studentId) && isValidId(subjectId) &&
+          isOwner(studentId) &&
+          existing().isLocked == false &&
+          isValidSemesterSubject(incoming(), studentId) &&
+          incoming().uid == existing().uid &&
+          incoming().semesterId == existing().semesterId &&
+          incoming().semesterNumber == existing().semesterNumber &&
+          incoming().curriculumCourseId == existing().curriculumCourseId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt is timestamp &&
+          (
+            // RG03: Can only modify lecturers, exams, or grades when semester is validated (or transitioning to validated in batch)
+            (
+              getAfter(/databases/$(database)/documents/students/$(studentId)/semesters/$(existing().semesterId)).data.status == 'validated' &&
+              (
+                // Action: Assign Lecturer (RG04/RG05)
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'lecturerName', 'lecturerCategory', 'lecturerContact', 'updatedAt'
+                ]) ||
+                // Action: Generate or Update Exam Schedule (RG06/RG07/RG08)
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'normalExamDate', 'normalExamTime', 'normalExamRoom',
+                  'recurrenceExamDate', 'recurrenceExamTime', 'recurrenceExamRoom', 'updatedAt'
+                ]) ||
+                // Action: Record Continuous Assessments, Exam Grades & Final Result
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'test1', 'test2', 'assignment', 'seminar', 'practice', 'frequencyGrade',
+                  'normalExamGrade', 'recurrenceExamGrade', 'examGrade', 'finalGrade', 'result', 'updatedAt'
+                ]) ||
+                // Action: Import Exam Calendar & Assigned Lecturer
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'lecturerName', 'lecturerCategory', 'lecturerContact',
+                  'normalExamDate', 'normalExamTime', 'normalExamRoom',
+                  'recurrenceExamDate', 'recurrenceExamTime', 'recurrenceExamRoom', 'updatedAt'
+                ])
+              )
+            ) ||
+            // Action: Lock Subject on Semester Closure (RG11)
+            (
+              get(/databases/$(database)/documents/students/$(studentId)/semesters/$(existing().semesterId)).data.status == 'validated' &&
+              getAfter(/databases/$(database)/documents/students/$(studentId)/semesters/$(existing().semesterId)).data.status == 'closed' &&
+              incoming().isLocked == true &&
+              incoming().finalGrade != null &&
+              incoming().lecturerName.size() >= 2 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['isLocked', 'updatedAt'])
+            )
+          );
+        allow delete: if false; // Subjects are part of semester record
+      }
+
+      match /academicHistory/{historyId} {
+        allow get: if isValidId(studentId) && isValidId(historyId) && isOwner(studentId);
+        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(studentId) && isValidId(historyId) &&
+          isOwner(studentId) &&
+          isValidAcademicHistoryEntry(incoming(), studentId) &&
+          incoming().recordedAt is timestamp &&
+          studentExists(studentId);
+        // RG16: Permanent and auditable - never update or delete
+        allow update, delete: if false;
+      }
+
+      match /auditLogs/{logId} {
+        allow get: if isValidId(studentId) && isValidId(logId) && isOwner(studentId);
+        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(studentId) && isValidId(logId) &&
+          isOwner(studentId) &&
+          isValidAuditLogEntry(incoming(), studentId) &&
+          incoming().createdAt is timestamp &&
+          studentExists(studentId);
+        allow update, delete: if false;
+      }
+
+      match /uploadedDocuments/{docId} {
+        allow get: if isValidId(studentId) && isValidId(docId) && isOwner(studentId);
+        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(studentId) && isValidId(docId) &&
+          isOwner(studentId) &&
+          isValidUploadedDocument(incoming(), studentId) &&
+          incoming().createdAt is timestamp &&
+          studentExists(studentId);
+        // Permanent archive: never overwrite or delete uploaded document records
+        allow update, delete: if false;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Institutional Catalog (Universities, Faculties, Courses)
+    // -------------------------------------------------------------------------
+    match /universities/{univId} {
+      allow get: if isValidId(univId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.isActive == true;
+      allow create: if isValidId(univId) &&
+        isVerified() &&
+        isValidUniversity(incoming()) &&
+        incoming().createdAt is timestamp &&
+        incoming().updatedAt is timestamp;
+      allow update: if isValidId(univId) &&
+        isVerified() &&
+        existing().createdBy == request.auth.uid &&
+        isValidUniversity(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'acronym', 'logoUrl', 'updatedAt']);
+      allow delete: if false;
+
+      match /faculties/{facultyId} {
+        allow get: if isValidId(univId) && isValidId(facultyId) && isSignedIn();
+        allow list: if isValidId(univId) && isSignedIn() && resource.data.isActive == true;
+        allow create: if isValidId(univId) && isValidId(facultyId) &&
+          isVerified() &&
+          isValidFaculty(incoming(), univId) &&
+          incoming().createdAt is timestamp &&
+          exists(/databases/$(database)/documents/universities/$(univId));
+        allow update, delete: if false;
+
+        match /courses/{courseId} {
+          allow get: if isValidId(univId) && isValidId(facultyId) && isValidId(courseId) && isSignedIn();
+          allow list: if isValidId(univId) && isValidId(facultyId) && isSignedIn() && resource.data.isActive == true;
+          allow create: if isValidId(univId) && isValidId(facultyId) && isValidId(courseId) &&
+            isVerified() &&
+            isValidCourse(incoming(), univId, facultyId) &&
+            incoming().createdAt is timestamp &&
+            exists(/databases/$(database)/documents/universities/$(univId)/faculties/$(facultyId));
+          allow update, delete: if false;
+        }
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Course Chat & SMS Interaction (Students & Lecturers of the same Course)
+    // -------------------------------------------------------------------------
+    match /courseChats/{roomId} {
+      allow get: if isValidId(roomId) &&
+        isVerified() &&
+        studentExists(request.auth.uid) &&
+        (resource == null || existing().courseName == get(/databases/$(database)/documents/students/$(request.auth.uid)).data.courseName);
+      allow list: if false;
+      allow create: if isValidId(roomId) &&
+        isVerified() &&
+        studentExists(request.auth.uid) &&
+        isValidCourseChatRoom(incoming(), roomId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().courseName == get(/databases/$(database)/documents/students/$(request.auth.uid)).data.courseName &&
+        incoming().createdAt is timestamp &&
+        incoming().updatedAt is timestamp &&
+        incoming().lastMessageAt is timestamp;
+      allow update: if isValidId(roomId) &&
+        isVerified() &&
+        studentExists(request.auth.uid) &&
+        isValidCourseChatRoom(incoming(), roomId) &&
+        incoming().roomId == existing().roomId &&
+        incoming().universityAcronym == existing().universityAcronym &&
+        incoming().courseName == existing().courseName &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().courseName == get(/databases/$(database)/documents/students/$(request.auth.uid)).data.courseName &&
+        incoming().updatedAt is timestamp &&
+        incoming().lastMessageAt is timestamp &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageAt', 'updatedAt']);
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get: if isValidId(roomId) &&
+          isValidId(messageId) &&
+          isVerified() &&
+          studentExists(request.auth.uid) &&
+          existing().roomId == roomId &&
+          existing().courseName == get(/databases/$(database)/documents/students/$(request.auth.uid)).data.courseName;
+        allow list: if isValidId(roomId) &&
+          isVerified() &&
+          studentExists(request.auth.uid) &&
+          get(/databases/$(database)/documents/courseChats/$(roomId)).data.courseName == get(/databases/$(database)/documents/students/$(request.auth.uid)).data.courseName;
+        allow create: if isValidId(roomId) &&
+          isValidId(messageId) &&
+          isVerified() &&
+          studentExists(request.auth.uid) &&
+          isValidCourseChatMessage(incoming(), roomId) &&
+          incoming().courseName == get(/databases/$(database)/documents/students/$(request.auth.uid)).data.courseName &&
+          incoming().createdAt is timestamp &&
+          existsAfter(/databases/$(database)/documents/courseChats/$(roomId));
+        allow update: if false;
+        allow delete: if isValidId(roomId) &&
+          isValidId(messageId) &&
+          isVerified() &&
+          existing().uid == request.auth.uid;
+      }
+    }
+  }
+}

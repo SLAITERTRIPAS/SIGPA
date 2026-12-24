@@ -1,0 +1,446 @@
+{
+  "entities": {
+    "StudentProfile": {
+      "title": "StudentProfile",
+      "description": "Dados pessoais e académicos do estudante universitário.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "idDocumentNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "birthDate": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "gender": { "type": "string", "maxLength": 30 },
+        "phone": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 150 },
+        "address": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "photoUrl": { "type": "string", "maxLength": 200000 },
+        "universityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "universityName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "universityAcronym": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "universityLogoUrl": { "type": "string", "maxLength": 200000 },
+        "facultyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "facultyName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "courseName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "academicDegree": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "courseDurationYears": { "type": "integer" },
+        "totalSemesters": { "type": "integer" },
+        "admissionYear": { "type": "integer" },
+        "studentNumber": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "regime": { "type": "string", "maxLength": 30 },
+        "provinceId": { "type": "string", "maxLength": 100 },
+        "provinceName": { "type": "string", "maxLength": 150 },
+        "districtId": { "type": "string", "maxLength": 100 },
+        "districtName": { "type": "string", "maxLength": 150 },
+        "passwordHash": { "type": "string", "maxLength": 128 },
+        "curriculumPlanFileName": { "type": "string", "maxLength": 200 },
+        "curriculumPlanFileUploadedAt": { "type": "string", "maxLength": 60 },
+        "currentSemester": { "type": "integer" },
+        "curriculumLoaded": { "type": "boolean" },
+        "courseCompleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "idDocumentNumber",
+        "birthDate",
+        "gender",
+        "phone",
+        "email",
+        "address",
+        "photoUrl",
+        "universityId",
+        "universityName",
+        "universityAcronym",
+        "facultyId",
+        "facultyName",
+        "courseId",
+        "courseName",
+        "academicDegree",
+        "courseDurationYears",
+        "totalSemesters",
+        "admissionYear",
+        "studentNumber",
+        "currentSemester",
+        "curriculumLoaded",
+        "courseCompleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CurriculumCourse": {
+      "title": "CurriculumCourse",
+      "description": "Cadeira pertencente ao plano curricular do curso do estudante.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "semesterNumber": { "type": "integer" },
+        "credits": { "type": "number" },
+        "workloadHours": { "type": "integer" },
+        "courseType": { "type": "string", "enum": ["Obrigatória", "Optativa", "Nuclear", "Complementar"], "maxLength": 30 },
+        "prerequisites": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "code",
+        "name",
+        "semesterNumber",
+        "credits",
+        "workloadHours",
+        "courseType",
+        "prerequisites",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SemesterRecord": {
+      "title": "SemesterRecord",
+      "description": "Registo de inscrição semestral, comprovativos e validação do semestre.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "semesterNumber": { "type": "integer" },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "endDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "status": { "type": "string", "enum": ["not_started", "pending", "validated", "rejected", "closed"], "maxLength": 20 },
+        "rejectionReason": { "type": "string", "maxLength": 400 },
+        "enrollmentProof": { "type": "object" },
+        "paymentProof": { "type": "object" },
+        "officialImportProof": { "type": "object" },
+        "enrollmentSlip": { "type": "object" },
+        "examsGenerated": { "type": "boolean" },
+        "validatedAt": { "type": "string", "maxLength": 40 },
+        "closedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "semesterNumber",
+        "academicYear",
+        "startDate",
+        "endDate",
+        "status",
+        "rejectionReason",
+        "examsGenerated",
+        "validatedAt",
+        "closedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SemesterSubject": {
+      "title": "SemesterSubject",
+      "description": "Cadeira inscrita num semestre específico com docente, exames e avaliações.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "semesterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "semesterNumber": { "type": "integer" },
+        "curriculumCourseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseCode": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "courseName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "credits": { "type": "number" },
+        "workloadHours": { "type": "integer" },
+        "courseType": { "type": "string", "maxLength": 30 },
+        "lecturerName": { "type": "string", "maxLength": 140 },
+        "lecturerCategory": { "type": "string", "maxLength": 80 },
+        "lecturerContact": { "type": "string", "maxLength": 120 },
+        "test1": { "type": "number" },
+        "test2": { "type": "number" },
+        "assignment": { "type": "number" },
+        "seminar": { "type": "number" },
+        "practice": { "type": "number" },
+        "frequencyGrade": { "type": "number" },
+        "normalExamDate": { "type": "string", "maxLength": 10 },
+        "normalExamTime": { "type": "string", "maxLength": 25 },
+        "normalExamRoom": { "type": "string", "maxLength": 40 },
+        "normalExamGrade": { "type": "number" },
+        "recurrenceExamDate": { "type": "string", "maxLength": 10 },
+        "recurrenceExamTime": { "type": "string", "maxLength": 25 },
+        "recurrenceExamRoom": { "type": "string", "maxLength": 40 },
+        "recurrenceExamGrade": { "type": "number" },
+        "examGrade": { "type": "number" },
+        "finalGrade": { "type": "number" },
+        "result": { "type": "string", "enum": ["Pendente", "Aprovado", "Reprovado", "Admitido a recorrência"], "maxLength": 40 },
+        "isLocked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "semesterId",
+        "semesterNumber",
+        "curriculumCourseId",
+        "courseCode",
+        "courseName",
+        "credits",
+        "workloadHours",
+        "courseType",
+        "lecturerName",
+        "lecturerCategory",
+        "lecturerContact",
+        "normalExamDate",
+        "normalExamTime",
+        "normalExamRoom",
+        "recurrenceExamDate",
+        "recurrenceExamTime",
+        "recurrenceExamRoom",
+        "result",
+        "isLocked",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AcademicHistoryEntry": {
+      "title": "AcademicHistoryEntry",
+      "description": "Registo permanente e imutável do histórico académico do estudante.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "semesterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "semesterNumber": { "type": "integer" },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "courseCode": { "type": "string", "minLength": 2, "maxLength": 30 },
+        "courseName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "credits": { "type": "number" },
+        "lecturerName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "frequencyGrade": { "type": "number" },
+        "examGrade": { "type": "number" },
+        "finalGrade": { "type": "number" },
+        "result": { "type": "string", "enum": ["Aprovado", "Reprovado", "Admitido a recorrência"], "maxLength": 40 },
+        "recordedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "semesterId",
+        "semesterNumber",
+        "academicYear",
+        "courseCode",
+        "courseName",
+        "credits",
+        "lecturerName",
+        "frequencyGrade",
+        "examGrade",
+        "finalGrade",
+        "result",
+        "recordedAt"
+      ]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Registo auditável de acções académicas permanentes.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "details": { "type": "string", "minLength": 2, "maxLength": 400 },
+        "semesterNumber": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "action", "details", "semesterNumber", "createdAt"]
+    },
+    "UploadedDocumentRecord": {
+      "title": "UploadedDocumentRecord",
+      "description": "Registo permanente e imutável de metadados de documentos oficiais carregados pelo estudante.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["grade_declaration", "enrollment_slip", "payment_proof", "exam_calendar", "curriculum_plan", "other"], "maxLength": 30 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "fileType": { "type": "string", "enum": ["application/pdf", "image/jpeg", "image/png", "text/csv", "text/plain"], "maxLength": 40 },
+        "fileSize": { "type": "number" },
+        "referenceCode": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "semesterNumber": { "type": "integer" },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "localStorageKey": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "summary": { "type": "string", "maxLength": 300 },
+        "uploadedAt": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "category",
+        "fileName",
+        "fileType",
+        "fileSize",
+        "referenceCode",
+        "semesterNumber",
+        "academicYear",
+        "localStorageKey",
+        "summary",
+        "uploadedAt",
+        "createdAt"
+      ]
+    },
+    "UniversityCatalogEntry": {
+      "title": "UniversityCatalogEntry",
+      "description": "Universidade registada no catálogo institucional.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "acronym": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "logoUrl": { "type": "string", "maxLength": 200000 },
+        "provinceId": { "type": "string", "maxLength": 80 },
+        "districtId": { "type": "string", "maxLength": 80 },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "acronym", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "FacultyCatalogEntry": {
+      "title": "FacultyCatalogEntry",
+      "description": "Faculdade associada a uma universidade.",
+      "type": "object",
+      "properties": {
+        "universityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["universityId", "name", "isActive", "createdBy", "createdAt"]
+    },
+    "CourseCatalogEntry": {
+      "title": "CourseCatalogEntry",
+      "description": "Curso universitário pertencente a uma faculdade.",
+      "type": "object",
+      "properties": {
+        "universityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "facultyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "academicDegree": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "durationYears": { "type": "integer" },
+        "totalSemesters": { "type": "integer" },
+        "regime": { "type": "string", "enum": ["Laboral", "Pós-laboral", "EAD"], "maxLength": 20 },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "universityId",
+        "facultyId",
+        "name",
+        "academicDegree",
+        "durationYears",
+        "totalSemesters",
+        "isActive",
+        "createdBy",
+        "createdAt"
+      ]
+    },
+    "CourseChatRoom": {
+      "title": "CourseChatRoom",
+      "description": "Sala de chat partilhada por curso e instituição para interação entre estudantes e docentes.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "universityAcronym": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "courseName": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomId",
+        "universityAcronym",
+        "courseName",
+        "createdBy",
+        "lastMessageAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CourseChatMessage": {
+      "title": "CourseChatMessage",
+      "description": "Mensagem de chat ou SMS académico trocado entre estudantes do mesmo curso e docentes.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "senderRole": { "type": "string", "enum": ["Estudante", "Docente", "Diretor de Curso"], "maxLength": 30 },
+        "senderCode": { "type": "string", "maxLength": 60 },
+        "courseName": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "universityAcronym": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "channel": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "isSmsAlert": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomId",
+        "uid",
+        "senderName",
+        "senderRole",
+        "senderCode",
+        "courseName",
+        "universityAcronym",
+        "channel",
+        "text",
+        "isSmsAlert",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentProfile" },
+      "description": "Perfil pessoal e académico do estudante (isolado ao proprietário)."
+    },
+    "/students/{studentId}/curriculumCourses/{courseId}": {
+      "schema": { "$ref": "#/entities/CurriculumCourse" },
+      "description": "Cadeiras do plano curricular do curso do estudante."
+    },
+    "/students/{studentId}/semesters/{semesterId}": {
+      "schema": { "$ref": "#/entities/SemesterRecord" },
+      "description": "Semestres gerados e estado de inscrição/validação."
+    },
+    "/students/{studentId}/semesterSubjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/SemesterSubject" },
+      "description": "Cadeiras semestrais com docentes, horários de exame e classificações."
+    },
+    "/students/{studentId}/academicHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/AcademicHistoryEntry" },
+      "description": "Histórico académico permanente e imutável do estudante."
+    },
+    "/students/{studentId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Registo de auditoria imutável de eventos académicos."
+    },
+    "/students/{studentId}/uploadedDocuments/{docId}": {
+      "schema": { "$ref": "#/entities/UploadedDocumentRecord" },
+      "description": "Arquivo permanente e imutável dos documentos oficiais carregados pelo estudante para consulta e conferência."
+    },
+    "/universities/{univId}": {
+      "schema": { "$ref": "#/entities/UniversityCatalogEntry" },
+      "description": "Catálogo de universidades registadas."
+    },
+    "/universities/{univId}/faculties/{facultyId}": {
+      "schema": { "$ref": "#/entities/FacultyCatalogEntry" },
+      "description": "Faculdades de cada universidade."
+    },
+    "/universities/{univId}/faculties/{facultyId}/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/CourseCatalogEntry" },
+      "description": "Cursos ministrados por cada faculdade."
+    },
+    "/courseChats/{roomId}": {
+      "schema": { "$ref": "#/entities/CourseChatRoom" },
+      "description": "Salas de chat e SMS agrupadas por curso e instituição."
+    },
+    "/courseChats/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/CourseChatMessage" },
+      "description": "Mensagens em tempo real entre estudantes do mesmo curso e docentes."
+    }
+  }
+}

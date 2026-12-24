@@ -1,0 +1,3396 @@
+import React, { createContext, useContext, useEffect, useMemo, useState, useCallback, useRef } from 'react';
+import {
+  User,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import {
+  getStudentCredential,
+  isActiveSessionConfirmed,
+  saveStudentCredential,
+  setActiveSessionConfirmed,
+  setLastUsedStudentNumber,
+  verifyPassword,
+} from '../utils/studentAuth';
+import { BUILTIN_UNIVERSITIES, CURRICULUM_TEMPLATES, CurriculumTemplateCourse } from '../data/institutionsCatalog';
+import {
+  AcademicAlert,
+  AcademicHistoryEntry,
+  AcademicIndicators,
+  AuditLogEntry,
+  CatalogCourse,
+  CatalogFaculty,
+  CatalogUniversity,
+  CourseDirectorProfile,
+  CourseManagementData,
+  CourseType,
+  CurriculumCourse,
+  EnrollmentSlipData,
+  LecturerRecord,
+  LevelPerformanceReport,
+  ProofDocumentMeta,
+  SemesterRecord,
+  SemesterSubject,
+  StudentProfile,
+  StudyRegime,
+  SubjectLecturerAssignment,
+  SubjectResult,
+  UploadedDocumentCategory,
+  UploadedDocumentRecord,
+  UserRole,
+} from '../types/academic';
+import {
+  DEFAULT_ASSIGNMENTS,
+  DEFAULT_COURSE_MANAGEMENT,
+  DEFAULT_DIRECTOR_PROFILE,
+  DEFAULT_LECTURERS,
+} from '../data/defaultDirectorData';
+import { generateLevelPerformanceReport } from '../utils/directorReportsEngine';
+import {
+  RECURRENCE_DELAY_DAYS,
+  addDaysToYMD,
+  buildAcademicAlerts,
+  calculateAcademicIndicators,
+  computeSubjectGrades,
+  findExamScheduleConflict,
+  generateConflictFreeExamSchedule,
+  getUnresolvedFailedSubjects,
+  isBacklogSubjectAttempt,
+  roundFinalGrade,
+  sanitizeId,
+  validateEadExamSchedule,
+} from '../utils/academicEngine';
+import { validateEnrollmentSlipAgainstLevel } from '../utils/enrollmentYearValidation';
+import { evaluateEnrollmentSlipWorkload } from '../utils/enrollmentSlipActivation';
+import { saveArchivedFileLocally } from '../utils/fileStorage';
+
+interface AcademicContextValue {
+  authReady: boolean;
+  user: User | null;
+  loadingData: boolean;
+  profile: StudentProfile | null;
+  curriculum: CurriculumCourse[];
+  semesters: SemesterRecord[];
+  subjects: SemesterSubject[];
+  history: AcademicHistoryEntry[];
+  auditLogs: AuditLogEntry[];
+  uploadedDocuments: UploadedDocumentRecord[];
+  universities: CatalogUniversity[];
+  indicators: AcademicIndicators;
+  alerts: AcademicAlert[];
+  selectedSemesterNumber: number;
+  setSelectedSemesterNumber: (num: number) => void;
+  studentActiveMenu: string;
+  setStudentActiveMenu: (menu: string) => void;
+  newEnrollmentRequestId: number;
+  requestNewEnrollment: (targetSemesterNumber?: number) => void;
+  isCredentialsConfirmed: boolean;
+  setIsCredentialsConfirmed: (val: boolean) => void;
+  isRegisteringProfile: boolean;
+  setIsRegisteringProfile: (val: boolean) => void;
+  authError: string | null;
+  clearAuthError: () => void;
+  confirmCredentials: (studentNumber: string, password: string) => Promise<boolean>;
+  loginWithStudentCredentials: (studentNumber: string, password: string) => Promise<boolean>;
+  signInWithGoogle: () => Promise<void>;
+  logout: () => Promise<void>;
+  createUniversity: (
+    name: string,
+    acronym: string,
+    options?: { provinceId?: string; districtId?: string; logoUrl?: string }
+  ) => Promise<CatalogUniversity>;
+  updateUniversityLogo: (universityId: string, logoUrl: string) => Promise<void>;
+  createFaculty: (universityId: string, name: string) => Promise<CatalogFaculty>;
+  createCourse: (
+    universityId: string,
+    facultyId: string,
+    data: { name: string; academicDegree: string; durationYears: number; totalSemesters: number; regime?: StudyRegime }
+  ) => Promise<CatalogCourse>;
+  registerStudentProfile: (
+    input: Omit<StudentProfile, 'uid' | 'currentSemester' | 'curriculumLoaded' | 'courseCompleted' | 'createdAt' | 'updatedAt'>
+  ) => Promise<void>;
+  updateStudentProfile: (
+    updates: Partial<
+      Pick<
+        StudentProfile,
+        | 'fullName'
+        | 'idDocumentNumber'
+        | 'birthDate'
+        | 'gender'
+        | 'phone'
+        | 'address'
+        | 'photoUrl'
+        | 'universityId'
+        | 'universityName'
+        | 'universityAcronym'
+        | 'universityLogoUrl'
+        | 'provinceId'
+        | 'provinceName'
+        | 'districtId'
+        | 'districtName'
+        | 'facultyId'
+        | 'facultyName'
+        | 'courseId'
+        | 'courseName'
+        | 'academicDegree'
+        | 'courseDurationYears'
+        | 'totalSemesters'
+        | 'admissionYear'
+        | 'studentNumber'
+        | 'regime'
+        | 'passwordHash'
+      >
+    >
+  ) => Promise<void>;
+  addCurriculumCourse: (course: {
+    code: string;
+    name: string;
+    semesterNumber: number;
+    credits: number;
+    workloadHours: number;
+    courseType: CourseType;
+    prerequisites: string[];
+  }) => Promise<void>;
+  loadCurriculumTemplate: (templateKey: string) => Promise<void>;
+  removeCurriculumCourse: (courseId: string) => Promise<void>;
+  generateSemestersFromCurriculum: () => Promise<void>;
+  submitSemesterEnrollment: (params: {
+    semesterId: string;
+    academicYear: string;
+    startDate: string;
+    endDate: string;
+    enrollmentProof: ProofDocumentMeta;
+    paymentProof: ProofDocumentMeta;
+    enrollmentSlip?: EnrollmentSlipData | null;
+  }) => Promise<void>;
+  saveSemesterEnrollmentSlip: (
+    semesterId: string,
+    enrollmentSlip: EnrollmentSlipData,
+    enrollmentProof?: ProofDocumentMeta | null
+  ) => Promise<void>;
+  validateSemester: (semesterId: string) => Promise<void>;
+  rejectSemester: (semesterId: string, reason: string) => Promise<void>;
+  updateSubjectLecturer: (
+    subjectId: string,
+    lecturerName: string,
+    lecturerCategory: string,
+    lecturerContact: string
+  ) => Promise<void>;
+  updateSubjectExamSchedule: (
+    subjectId: string,
+    examType: 'normal' | 'recurrence',
+    date: string,
+    time: string,
+    room: string
+  ) => Promise<void>;
+  regenerateSemesterExams: (semesterId: string) => Promise<void>;
+  generateAllExamsSchedule: () => Promise<{
+    scheduledCount: number;
+    backlogCount: number;
+    levelCount: number;
+  }>;
+  updateSubjectAssessments: (
+    subjectId: string,
+    scores: {
+      test1: number | null;
+      test2: number | null;
+      assignment: number | null;
+      seminar: number | null;
+      practice: number | null;
+      manualFrequencyGrade: number | null;
+      normalExamGrade: number | null;
+      recurrenceExamGrade: number | null;
+    }
+  ) => Promise<void>;
+  closeSemester: (semesterId: string) => Promise<void>;
+  importGradesFromDeclaration: (params: {
+    proofMeta: ProofDocumentMeta;
+    detectedAcademicYear?: string;
+    entries: Array<{
+      curriculumCourse: CurriculumCourse;
+      academicYear?: string;
+      frequencyGrade: number | null;
+      normalExamGrade: number | null;
+      recurrenceExamGrade: number | null;
+      examGrade: number | null;
+      finalGrade: number | null;
+      result: SubjectResult;
+    }>;
+  }) => Promise<{ updatedCount: number; skippedClosedCount: number; semestersActivated: number; touchedSemesters: number[] }>;
+  importExamCalendar: (params: {
+    proofMeta: ProofDocumentMeta;
+    detectedAcademicYear?: string;
+    entries: Array<{
+      curriculumCourse: CurriculumCourse;
+      examType: 'normal' | 'recurrence';
+      examDate: string;
+      examTime: string;
+      examRoom: string;
+      lecturerName: string;
+      lecturerCategory: string;
+      lecturerContact: string;
+    }>;
+  }) => Promise<{ updatedCount: number; skippedClosedCount: number; lecturersUpdated: number }>;
+  recordUploadedDocument: (params: {
+    category: UploadedDocumentCategory;
+    proofMeta: ProofDocumentMeta;
+    dataUrl: string;
+    semesterNumber?: number;
+    academicYear?: string;
+    summary?: string;
+  }) => Promise<UploadedDocumentRecord | null>;
+  currentRole: UserRole;
+  setCurrentRole: (role: UserRole) => void;
+  switchRole: (role: UserRole) => void;
+  directorProfile: CourseDirectorProfile;
+  updateDirectorProfile: (updates: Partial<CourseDirectorProfile>) => void;
+  registeredDirectors: CourseDirectorProfile[];
+  registerDirectorByAdmin: (director: Omit<CourseDirectorProfile, 'id'> & { id?: string }) => CourseDirectorProfile;
+  deleteDirectorByAdmin: (id: string) => void;
+  courseManagement: CourseManagementData;
+  updateCourseManagement: (updates: Partial<CourseManagementData>) => void;
+  lecturers: LecturerRecord[];
+  addLecturer: (lecturer: Omit<LecturerRecord, 'id' | 'assignedCourseCodes'>) => Promise<LecturerRecord>;
+  updateLecturer: (id: string, updates: Partial<LecturerRecord>) => Promise<void>;
+  deleteLecturer: (id: string) => Promise<void>;
+  subjectAssignments: SubjectLecturerAssignment[];
+  assignLecturerToSubject: (params: {
+    courseCode: string;
+    courseName: string;
+    semesterNumber: number;
+    lecturerId: string;
+    lecturerName: string;
+    lecturerCategory: string;
+    lecturerContact: string;
+    turma?: string;
+    assistantLecturerName?: string;
+  }) => Promise<void>;
+  loginAsDirector: (identifier: string, password?: string, courseId?: string) => Promise<boolean>;
+  logoutDirector: () => void;
+  isDirectorAuthenticated: boolean;
+  getLevelPerformanceReport: (level: number) => LevelPerformanceReport;
+}
+
+const AcademicContext = createContext<AcademicContextValue | null>(null);
+
+export function AcademicProvider({ children }: { children: React.ReactNode }) {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [loadingData, setLoadingData] = useState(true);
+
+  const [profile, setProfile] = useState<StudentProfile | null>(null);
+  const [curriculum, setCurriculum] = useState<CurriculumCourse[]>([]);
+  const [semesters, setSemesters] = useState<SemesterRecord[]>([]);
+  const [subjects, setSubjects] = useState<SemesterSubject[]>([]);
+  const [history, setHistory] = useState<AcademicHistoryEntry[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [uploadedDocuments, setUploadedDocuments] = useState<UploadedDocumentRecord[]>([]);
+  const [customUniversities, setCustomUniversities] = useState<CatalogUniversity[]>([]);
+  const [selectedSemesterNumber, setSelectedSemesterNumber] = useState<number>(1);
+  const [studentActiveMenu, setStudentActiveMenu] = useState<string>('portal');
+  const [newEnrollmentRequestId, setNewEnrollmentRequestId] = useState<number>(0);
+  const requestNewEnrollment = useCallback((targetSemesterNumber?: number) => {
+    if (typeof targetSemesterNumber === 'number' && targetSemesterNumber > 0) {
+      setSelectedSemesterNumber(targetSemesterNumber);
+    }
+    setNewEnrollmentRequestId((prev) => prev + 1);
+  }, []);
+  const [isCredentialsConfirmed, setIsCredentialsConfirmed] = useState<boolean>(() => isActiveSessionConfirmed());
+  const [isRegisteringProfile, setIsRegisteringProfile] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const pendingLoginRef = useRef<{ code: string; password: string } | null>(null);
+
+  const ROLE_STORAGE_KEY = 'academic_user_role_v1';
+  const LECTURERS_STORAGE_KEY = 'academic_lecturers_v1';
+  const ASSIGNMENTS_STORAGE_KEY = 'academic_subject_assignments_v1';
+  const COURSE_MGMT_STORAGE_KEY = 'academic_course_management_v1';
+  const DIRECTOR_PROFILE_STORAGE_KEY = 'academic_director_profile_v1';
+  const REGISTERED_DIRECTORS_STORAGE_KEY = 'academic_registered_directors_v1';
+
+  const DIRECTOR_AUTH_KEY = 'academic_director_authenticated_v1';
+
+  const [currentRole, setCurrentRole] = useState<UserRole>(() => {
+    try {
+      const saved = localStorage.getItem(ROLE_STORAGE_KEY);
+      return saved === 'director' ? 'director' : 'student';
+    } catch {
+      return 'student';
+    }
+  });
+
+  const [isDirectorAuthenticated, setIsDirectorAuthenticated] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(DIRECTOR_AUTH_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [registeredDirectors, setRegisteredDirectors] = useState<CourseDirectorProfile[]>(() => {
+    try {
+      const saved = localStorage.getItem(REGISTERED_DIRECTORS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+      return [DEFAULT_DIRECTOR_PROFILE];
+    } catch {
+      return [DEFAULT_DIRECTOR_PROFILE];
+    }
+  });
+
+  const [directorProfile, setDirectorProfile] = useState<CourseDirectorProfile>(() => {
+    try {
+      const saved = localStorage.getItem(DIRECTOR_PROFILE_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<CourseDirectorProfile>;
+        return {
+          ...DEFAULT_DIRECTOR_PROFILE,
+          ...parsed,
+          nuit: parsed.nuit || DEFAULT_DIRECTOR_PROFILE.nuit,
+        };
+      }
+      return DEFAULT_DIRECTOR_PROFILE;
+    } catch {
+      return DEFAULT_DIRECTOR_PROFILE;
+    }
+  });
+
+  const [courseManagement, setCourseManagement] = useState<CourseManagementData>(() => {
+    try {
+      const saved = localStorage.getItem(COURSE_MGMT_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : DEFAULT_COURSE_MANAGEMENT;
+    } catch {
+      return DEFAULT_COURSE_MANAGEMENT;
+    }
+  });
+
+  const [lecturers, setLecturers] = useState<LecturerRecord[]>(() => {
+    try {
+      const saved = localStorage.getItem(LECTURERS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+      return DEFAULT_LECTURERS;
+    } catch {
+      return DEFAULT_LECTURERS;
+    }
+  });
+
+  const [subjectAssignments, setSubjectAssignments] = useState<SubjectLecturerAssignment[]>(() => {
+    try {
+      const saved = localStorage.getItem(ASSIGNMENTS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+      return DEFAULT_ASSIGNMENTS;
+    } catch {
+      return DEFAULT_ASSIGNMENTS;
+    }
+  });
+
+  const clearAuthError = useCallback(() => setAuthError(null), []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthReady(true);
+      if (!firebaseUser) {
+        setProfile(null);
+        setCurriculum([]);
+        setSemesters([]);
+        setSubjects([]);
+        setHistory([]);
+        setAuditLogs([]);
+        setUploadedDocuments([]);
+        setLoadingData(false);
+        setIsCredentialsConfirmed(false);
+        setIsRegisteringProfile(false);
+        setActiveSessionConfirmed(false);
+      }
+    });
+    return unsub;
+  }, []);
+
+  const loadCustomCatalog = useCallback(async () => {
+    if (!auth.currentUser) return;
+    try {
+      const univSnap = await getDocs(
+        query(collection(db, 'universities'), where('isActive', '==', true), limit(50))
+      );
+      const univList: CatalogUniversity[] = [];
+      for (const uDoc of univSnap.docs) {
+        const uData = uDoc.data();
+        const facSnap = await getDocs(
+          query(
+            collection(db, 'universities', uDoc.id, 'faculties'),
+            where('isActive', '==', true),
+            limit(50)
+          )
+        );
+        const faculties: CatalogFaculty[] = [];
+        for (const fDoc of facSnap.docs) {
+          const fData = fDoc.data();
+          const crsSnap = await getDocs(
+            query(
+              collection(db, 'universities', uDoc.id, 'faculties', fDoc.id, 'courses'),
+              where('isActive', '==', true),
+              limit(50)
+            )
+          );
+          const courses: CatalogCourse[] = crsSnap.docs.map((cDoc) => {
+            const cData = cDoc.data();
+            return {
+              id: cDoc.id,
+              universityId: uDoc.id,
+              facultyId: fDoc.id,
+              name: cData.name,
+              academicDegree: cData.academicDegree,
+              durationYears: cData.durationYears,
+              totalSemesters: cData.totalSemesters,
+              isCustom: true,
+            };
+          });
+          faculties.push({
+            id: fDoc.id,
+            universityId: uDoc.id,
+            name: fData.name,
+            courses,
+            isCustom: true,
+          });
+        }
+        univList.push({
+          id: uDoc.id,
+          name: uData.name,
+          acronym: uData.acronym,
+          logoUrl: typeof uData.logoUrl === 'string' ? uData.logoUrl : undefined,
+          provinceId: uData.provinceId,
+          districtId: uData.districtId,
+          faculties,
+          isCustom: true,
+        });
+      }
+      setCustomUniversities(univList);
+    } catch (err) {
+      console.warn('Universities catalog read quota or permission issue:', err);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !user) return;
+    setLoadingData(true);
+    const uid = user.uid;
+
+    loadCustomCatalog().catch(() => {
+      // handled inside
+    });
+
+    const unsubProfile = onSnapshot(
+      doc(db, 'students', uid),
+      async (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as StudentProfile;
+          setProfile(data);
+          setSelectedSemesterNumber((prev) => (prev === 1 && data.currentSemester > 1 ? data.currentSemester : prev));
+
+          // Sync Firestore profile credentials into local cache if not already present
+          if (data.passwordHash && data.studentNumber) {
+            const normNum = data.studentNumber.trim().toUpperCase();
+            const existingLocal = getStudentCredential(normNum);
+            if (!existingLocal) {
+              saveStudentCredential({
+                studentNumber: normNum,
+                passwordHash: data.passwordHash,
+                fullName: data.fullName,
+                email: data.email || auth.currentUser?.email || '',
+                phone: data.phone || '',
+                uid: data.uid,
+                courseName: data.courseName,
+                universityAcronym: data.universityAcronym,
+                lastLoginAt: new Date().toISOString(),
+              });
+            }
+          }
+
+          // Complete pending login submitted before Google sign-in
+          const pending = pendingLoginRef.current;
+          if (pending) {
+            pendingLoginRef.current = null;
+            const normProfile = (data.studentNumber || '').trim().toUpperCase();
+            if (pending.code !== normProfile) {
+              setIsCredentialsConfirmed(false);
+              setActiveSessionConfirmed(false);
+              setAuthError(
+                `O código de estudante "${pending.code}" não corresponde ao perfil ligado à conta Google (${data.email || auth.currentUser?.email}). O código registado nesta conta é "${data.studentNumber}".`
+              );
+            } else {
+              const localCred = getStudentCredential(pending.code);
+              const matchedFirestore = data.passwordHash
+                ? await verifyPassword(pending.code, pending.password, data.passwordHash)
+                : true;
+              const matchedLocal = localCred
+                ? await verifyPassword(pending.code, pending.password, localCred.passwordHash)
+                : false;
+
+              if (matchedFirestore || matchedLocal) {
+                setAuthError(null);
+                setIsCredentialsConfirmed(true);
+                setActiveSessionConfirmed(true);
+                setLastUsedStudentNumber(pending.code);
+              } else {
+                setIsCredentialsConfirmed(false);
+                setActiveSessionConfirmed(false);
+                setAuthError(
+                  `Senha incorrecta para o código ${pending.code}. Verifique a senha ou clique em "Esqueceu-se da Senha? (Recuperação MFA)".`
+                );
+              }
+            }
+          }
+        } else {
+          pendingLoginRef.current = null;
+          setProfile(null);
+        }
+        setLoadingData(false);
+      },
+      (error) => {
+        pendingLoginRef.current = null;
+        setLoadingData(false);
+        console.warn('Profile read quota or permission issue:', error);
+      }
+    );
+
+    const unsubCurriculum = onSnapshot(
+      query(
+        collection(db, 'students', uid, 'curriculumCourses'),
+        where('uid', '==', uid),
+        limit(120)
+      ),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ ...(d.data() as Omit<CurriculumCourse, 'id'>), id: d.id }))
+          .sort((a, b) => a.semesterNumber - b.semesterNumber || a.code.localeCompare(b.code));
+        setCurriculum(items);
+      },
+      (error) => {
+        console.warn('Curriculum read quota or permission issue:', error);
+      }
+    );
+
+    const unsubSemesters = onSnapshot(
+      query(
+        collection(db, 'students', uid, 'semesters'),
+        where('uid', '==', uid),
+        limit(30)
+      ),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ ...(d.data() as Omit<SemesterRecord, 'id'>), id: d.id }))
+          .sort((a, b) => a.semesterNumber - b.semesterNumber);
+        setSemesters(items);
+      },
+      (error) => {
+        console.warn('Semesters read quota or permission issue:', error);
+      }
+    );
+
+    const unsubSubjects = onSnapshot(
+      query(
+        collection(db, 'students', uid, 'semesterSubjects'),
+        where('uid', '==', uid),
+        limit(200)
+      ),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ ...(d.data() as Omit<SemesterSubject, 'id'>), id: d.id }))
+          .sort((a, b) => a.semesterNumber - b.semesterNumber || a.courseCode.localeCompare(b.courseCode));
+        setSubjects(items);
+      },
+      (error) => {
+        console.warn('Subjects read quota or permission issue:', error);
+      }
+    );
+
+    const unsubHistory = onSnapshot(
+      query(
+        collection(db, 'students', uid, 'academicHistory'),
+        where('uid', '==', uid),
+        limit(200)
+      ),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ ...(d.data() as Omit<AcademicHistoryEntry, 'id'>), id: d.id }))
+          .sort((a, b) => a.semesterNumber - b.semesterNumber || a.courseCode.localeCompare(b.courseCode));
+        setHistory(items);
+      },
+      (error) => {
+        console.warn('History read quota or permission issue:', error);
+      }
+    );
+
+    const unsubAudit = onSnapshot(
+      query(
+        collection(db, 'students', uid, 'auditLogs'),
+        where('uid', '==', uid),
+        limit(50)
+      ),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ ...(d.data() as Omit<AuditLogEntry, 'id'>), id: d.id }))
+          .sort((a, b) => {
+            const ta = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+            const tb = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+            return tb - ta;
+          });
+        setAuditLogs(items);
+      },
+      (error) => {
+        console.warn('Audit logs read quota or permission issue:', error);
+      }
+    );
+
+    const unsubUploadedDocs = onSnapshot(
+      query(
+        collection(db, 'students', uid, 'uploadedDocuments'),
+        where('uid', '==', uid),
+        limit(200)
+      ),
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ ...(d.data() as Omit<UploadedDocumentRecord, 'id'>), id: d.id }))
+          .sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || ''));
+        setUploadedDocuments(items);
+      },
+      (error) => {
+        console.warn('Uploaded documents read quota or permission issue:', error);
+      }
+    );
+
+    return () => {
+      unsubProfile();
+      unsubCurriculum();
+      unsubSemesters();
+      unsubSubjects();
+      unsubHistory();
+      unsubAudit();
+      unsubUploadedDocs();
+    };
+  }, [authReady, user, loadCustomCatalog]);
+
+  const universities = useMemo(() => {
+    const map = new Map<string, CatalogUniversity>();
+    for (const u of BUILTIN_UNIVERSITIES) {
+      map.set(u.id, {
+        ...u,
+        faculties: u.faculties.map((f) => ({ ...f, courses: [...f.courses] })),
+      });
+    }
+    for (const cu of customUniversities) {
+      const existing = map.get(cu.id);
+      if (!existing) {
+        map.set(cu.id, cu);
+      } else {
+        if (cu.logoUrl) {
+          existing.logoUrl = cu.logoUrl;
+        }
+        for (const cf of cu.faculties) {
+          const ef = existing.faculties.find((f) => f.id === cf.id);
+          if (!ef) {
+            existing.faculties.push(cf);
+          } else {
+            for (const cc of cf.courses) {
+              if (!ef.courses.some((c) => c.id === cc.id)) {
+                ef.courses.push(cc);
+              }
+            }
+          }
+        }
+      }
+    }
+    return Array.from(map.values());
+  }, [customUniversities]);
+
+  const writeAuditLog = useCallback(
+    async (action: string, details: string, semesterNumber: number) => {
+      if (!user) return;
+      const logId = `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const path = `students/${user.uid}/auditLogs/${logId}`;
+      try {
+        await setDoc(doc(db, 'students', user.uid, 'auditLogs', logId), {
+          uid: user.uid,
+          action: action.slice(0, 80),
+          details: details.slice(0, 400),
+          semesterNumber,
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [user]
+  );
+
+  const recordUploadedDocument: AcademicContextValue['recordUploadedDocument'] = useCallback(
+    async ({ category, proofMeta, dataUrl, semesterNumber = 0, academicYear = '', summary = '' }) => {
+      if (!user) return null;
+      const uid = user.uid;
+      const safeDocId = sanitizeId(
+        `doc_${category}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+      );
+      const localStorageKey = `archive_${uid}_${safeDocId}`;
+      if (dataUrl) {
+        await saveArchivedFileLocally(localStorageKey, proofMeta.fileName, proofMeta.fileType, dataUrl);
+      }
+      const allowedTypes: UploadedDocumentRecord['fileType'][] = [
+        'application/pdf',
+        'image/jpeg',
+        'image/png',
+        'text/csv',
+        'text/plain',
+      ];
+      const safeFileType: UploadedDocumentRecord['fileType'] = allowedTypes.includes(proofMeta.fileType)
+        ? proofMeta.fileType
+        : 'application/pdf';
+      const safeSemester = Math.min(20, Math.max(0, Math.round(Number(semesterNumber) || 0)));
+      const safeYear = (academicYear || '').trim().slice(0, 20);
+      const safeRef = (proofMeta.referenceCode || `DOC-${Date.now().toString(36).toUpperCase()}`)
+        .trim()
+        .slice(0, 80);
+      const safeFileName = (proofMeta.fileName || 'documento').trim().slice(0, 180);
+      const safeFileSize = Math.min(10485760, Math.max(1, Math.round(Number(proofMeta.fileSize) || 1)));
+      const safeUploadedAt = (proofMeta.uploadedAt || new Date().toISOString()).slice(0, 40);
+      const safeSummary = (summary || '').trim().slice(0, 300);
+
+      const path = `students/${uid}/uploadedDocuments/${safeDocId}`;
+      const recordData = {
+        uid,
+        category,
+        fileName: safeFileName,
+        fileType: safeFileType,
+        fileSize: safeFileSize,
+        referenceCode: safeRef,
+        semesterNumber: safeSemester,
+        academicYear: safeYear,
+        localStorageKey,
+        summary: safeSummary,
+        uploadedAt: safeUploadedAt,
+      };
+      try {
+        await setDoc(doc(db, 'students', uid, 'uploadedDocuments', safeDocId), {
+          ...recordData,
+          createdAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+      return { id: safeDocId, ...recordData };
+    },
+    [user]
+  );
+
+  const confirmCredentials = useCallback(
+    async (studentNumber: string, password: string): Promise<boolean> => {
+      const normCode = studentNumber.trim().toUpperCase();
+      // 1. Check if profile matches and has passwordHash
+      if (profile?.passwordHash) {
+        const normProfile = profile.studentNumber.trim().toUpperCase();
+        if (normCode === normProfile) {
+          const match = await verifyPassword(normCode, password, profile.passwordHash);
+          if (match) {
+            setIsCredentialsConfirmed(true);
+            setIsRegisteringProfile(false);
+            setActiveSessionConfirmed(true);
+            setLastUsedStudentNumber(normCode);
+            saveStudentCredential({
+              studentNumber: normCode,
+              passwordHash: profile.passwordHash,
+              fullName: profile.fullName,
+              email: profile.email || user?.email || '',
+              uid: profile.uid,
+              courseName: profile.courseName,
+              universityAcronym: profile.universityAcronym,
+              lastLoginAt: new Date().toISOString(),
+            });
+            return true;
+          }
+          return false;
+        }
+      }
+      // 2. Check local credentials cache
+      const local = getStudentCredential(normCode);
+      if (local) {
+        const match = await verifyPassword(normCode, password, local.passwordHash);
+        if (match) {
+          setIsCredentialsConfirmed(true);
+          setIsRegisteringProfile(false);
+          setActiveSessionConfirmed(true);
+          setLastUsedStudentNumber(normCode);
+          return true;
+        }
+      }
+      return false;
+    },
+    [profile, user]
+  );
+
+  const loginWithStudentCredentials = useCallback(
+    async (studentNumber: string, password: string): Promise<boolean> => {
+      const normCode = studentNumber.trim().toUpperCase();
+      setAuthError(null);
+
+      // 1. If authenticated and profile is loaded in state
+      if (user && profile) {
+        const normProfile = profile.studentNumber.trim().toUpperCase();
+        if (normCode !== normProfile) {
+          throw new Error(
+            `O código "${normCode}" não pertence à conta Google actualmente ligada (${profile.email || user.email}). Utilize o código "${profile.studentNumber}" ou clique em "Conexão Google" para mudar de conta.`
+          );
+        }
+
+        const local = getStudentCredential(normCode);
+        const matchesFirestore = profile.passwordHash
+          ? await verifyPassword(normCode, password, profile.passwordHash)
+          : true;
+        const matchesLocal = local
+          ? await verifyPassword(normCode, password, local.passwordHash)
+          : false;
+
+        if (matchesFirestore || matchesLocal) {
+          setIsCredentialsConfirmed(true);
+          setActiveSessionConfirmed(true);
+          setLastUsedStudentNumber(normCode);
+          // Sync local password hash to Firestore if MFA reset updated local cache
+          if (!matchesFirestore && matchesLocal && local) {
+            updateDoc(doc(db, 'students', user.uid), {
+              passwordHash: local.passwordHash,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+          return true;
+        }
+        return false;
+      }
+
+      // 2. User is NOT signed in to Firebase yet: check local cache or verify after Google sign-in
+      const local = getStudentCredential(normCode);
+      if (local) {
+        const match = await verifyPassword(normCode, password, local.passwordHash);
+        if (!match) {
+          return false;
+        }
+        pendingLoginRef.current = { code: normCode, password };
+        setLastUsedStudentNumber(normCode);
+        await signInWithGoogle();
+        return true;
+      }
+
+      // 3. Fresh browser/session without local cache: authenticate via Google and verify against Firestore
+      pendingLoginRef.current = { code: normCode, password };
+      setLastUsedStudentNumber(normCode);
+      await signInWithGoogle();
+      return true;
+    },
+    [user, profile]
+  );
+
+  const signInWithGoogle = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        throw new Error('A janela de autenticação Google foi fechada antes de concluir o processo. Por favor, clique novamente para autorizar.');
+      }
+      if (code === 'auth/popup-blocked') {
+        throw new Error('O navegador bloqueou a janela pop-up do Google. Por favor, autorize janelas pop-up para este site e tente novamente.');
+      }
+      throw err;
+    }
+  };
+
+  const logout = async () => {
+    setIsCredentialsConfirmed(false);
+    setIsRegisteringProfile(false);
+    setActiveSessionConfirmed(false);
+    setIsDirectorAuthenticated(false);
+    setCurrentRole('student');
+    try {
+      localStorage.removeItem(ROLE_STORAGE_KEY);
+      localStorage.removeItem(DIRECTOR_AUTH_KEY);
+    } catch {
+      // ignore
+    }
+    await signOut(auth);
+  };
+
+  const switchRole = useCallback((role: UserRole) => {
+    setCurrentRole(role);
+    try {
+      localStorage.setItem(ROLE_STORAGE_KEY, role);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const updateDirectorProfile = useCallback((updates: Partial<CourseDirectorProfile>) => {
+    setDirectorProfile((prev) => {
+      const updated = { ...prev, ...updates };
+      try {
+        localStorage.setItem(DIRECTOR_PROFILE_STORAGE_KEY, JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      setRegisteredDirectors((list) => {
+        const nextList = list.some((d) => d.id === updated.id || (updated.nuit && d.nuit === updated.nuit))
+          ? list.map((d) => (d.id === updated.id || (updated.nuit && d.nuit === updated.nuit) ? { ...d, ...updated } : d))
+          : [updated, ...list];
+        try {
+          localStorage.setItem(REGISTERED_DIRECTORS_STORAGE_KEY, JSON.stringify(nextList));
+        } catch {
+          // ignore
+        }
+        return nextList;
+      });
+      return updated;
+    });
+  }, []);
+
+  const registerDirectorByAdmin = useCallback(
+    (director: Omit<CourseDirectorProfile, 'id'> & { id?: string }): CourseDirectorProfile => {
+      const cleanNuit = (director.nuit || '').replace(/\s+/g, '');
+      const record: CourseDirectorProfile = {
+        ...director,
+        id: director.id || `dir_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        nuit: cleanNuit,
+      };
+      setRegisteredDirectors((prev) => {
+        const existsIdx = prev.findIndex(
+          (d) => d.id === record.id || (cleanNuit && (d.nuit || '').replace(/\s+/g, '') === cleanNuit)
+        );
+        const next =
+          existsIdx >= 0
+            ? prev.map((d, idx) => (idx === existsIdx ? { ...d, ...record } : d))
+            : [record, ...prev];
+        try {
+          localStorage.setItem(REGISTERED_DIRECTORS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      return record;
+    },
+    []
+  );
+
+  const deleteDirectorByAdmin = useCallback((id: string) => {
+    setRegisteredDirectors((prev) => {
+      const next = prev.filter((d) => d.id !== id);
+      try {
+        localStorage.setItem(REGISTERED_DIRECTORS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const updateCourseManagement = useCallback((updates: Partial<CourseManagementData>) => {
+    setCourseManagement((prev) => {
+      const updated = { ...prev, ...updates };
+      try {
+        localStorage.setItem(COURSE_MGMT_STORAGE_KEY, JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+  }, []);
+
+  const addLecturer = useCallback(
+    async (input: Omit<LecturerRecord, 'id' | 'assignedCourseCodes'>): Promise<LecturerRecord> => {
+      const newLec: LecturerRecord = {
+        ...input,
+        id: `lec_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        assignedCourseCodes: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      setLecturers((prev) => {
+        const next = [newLec, ...prev];
+        try {
+          localStorage.setItem(LECTURERS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      return newLec;
+    },
+    []
+  );
+
+  const updateLecturer = useCallback(async (id: string, updates: Partial<LecturerRecord>) => {
+    setLecturers((prev) => {
+      const next = prev.map((l) =>
+        l.id === id ? { ...l, ...updates, updatedAt: new Date().toISOString() } : l
+      );
+      try {
+        localStorage.setItem(LECTURERS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const deleteLecturer = useCallback(async (id: string) => {
+    setLecturers((prev) => {
+      const next = prev.filter((l) => l.id !== id);
+      try {
+        localStorage.setItem(LECTURERS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    setSubjectAssignments((prev) => {
+      const next = prev.filter((a) => a.primaryLecturerId !== id);
+      try {
+        localStorage.setItem(ASSIGNMENTS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const assignLecturerToSubject = useCallback(
+    async (params: {
+      courseCode: string;
+      courseName: string;
+      semesterNumber: number;
+      lecturerId: string;
+      lecturerName: string;
+      lecturerCategory: string;
+      lecturerContact: string;
+      turma?: string;
+      assistantLecturerName?: string;
+    }) => {
+      const {
+        courseCode,
+        courseName,
+        semesterNumber,
+        lecturerId,
+        lecturerName,
+        lecturerCategory,
+        lecturerContact,
+        turma = 'Turma A',
+        assistantLecturerName = '',
+      } = params;
+
+      const codeNorm = courseCode.trim().toUpperCase();
+
+      const newAssignment: SubjectLecturerAssignment = {
+        id: `asg_${codeNorm}_${Date.now()}`,
+        courseCode: codeNorm,
+        courseName: courseName.trim(),
+        semesterNumber,
+        academicYear: courseManagement.academicCalendarYear || '2024/2025',
+        turma: turma.trim() || 'Turma A',
+        primaryLecturerId: lecturerId,
+        primaryLecturerName: lecturerName.trim(),
+        primaryLecturerCategory: lecturerCategory.trim(),
+        primaryLecturerContact: lecturerContact.trim(),
+        assistantLecturerName: assistantLecturerName.trim() || undefined,
+        isLockedByDirector: true,
+        assignedAt: new Date().toISOString(),
+        assignedByDirector: directorProfile.fullName,
+      };
+
+      setSubjectAssignments((prev) => {
+        const filtered = prev.filter((a) => a.courseCode.toUpperCase() !== codeNorm);
+        const next = [newAssignment, ...filtered];
+        try {
+          localStorage.setItem(ASSIGNMENTS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+
+      setLecturers((prev) => {
+        const next = prev.map((l) => {
+          const codes = new Set(l.assignedCourseCodes.map((c) => c.toUpperCase()));
+          if (l.id === lecturerId) {
+            codes.add(codeNorm);
+          } else {
+            codes.delete(codeNorm);
+          }
+          return { ...l, assignedCourseCodes: Array.from(codes) };
+        });
+        try {
+          localStorage.setItem(LECTURERS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+
+      setSubjects((prev) => {
+        return prev.map((s) => {
+          if (s.courseCode.toUpperCase() === codeNorm || s.courseName.toLowerCase() === courseName.toLowerCase()) {
+            return {
+              ...s,
+              lecturerName: lecturerName.trim(),
+              lecturerCategory: lecturerCategory.trim(),
+              lecturerContact: lecturerContact.trim(),
+              lecturerLockedByDirector: true,
+            };
+          }
+          return s;
+        });
+      });
+
+      if (auth.currentUser) {
+        try {
+          const uid = auth.currentUser.uid;
+          const matchSubj = subjects.find(
+            (s) => s.courseCode.toUpperCase() === codeNorm || s.courseName.toLowerCase() === courseName.toLowerCase()
+          );
+          if (matchSubj) {
+            await updateDoc(doc(db, 'students', uid, 'semesterSubjects', matchSubj.id), {
+              lecturerName: lecturerName.trim(),
+              lecturerCategory: lecturerCategory.trim(),
+              lecturerContact: lecturerContact.trim(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch {
+          // non-blocking
+        }
+      }
+    },
+    [courseManagement.academicCalendarYear, directorProfile.fullName, subjects]
+  );
+
+  const loadCurriculumTemplate = useCallback(async (templateKey: string) => {
+    if (!user || !profile) throw new Error('Perfil não encontrado.');
+    const tpl = CURRICULUM_TEMPLATES[templateKey];
+    if (!tpl) return;
+    const uid = user.uid;
+    const batch = writeBatch(db);
+    const maxSem = profile.totalSemesters;
+
+    const existingCodes = new Set(curriculum.map((c) => c.code.toUpperCase()));
+    const coursesToAdd: CurriculumTemplateCourse[] = tpl.courses.filter(
+      (c) => c.semesterNumber <= maxSem && !existingCodes.has(c.code.toUpperCase())
+    );
+
+    for (const c of coursesToAdd) {
+      const cid = sanitizeId(`cc_${c.semesterNumber}_${c.code}`);
+      batch.set(doc(db, 'students', uid, 'curriculumCourses', cid), {
+        uid,
+        code: c.code,
+        name: c.name,
+        semesterNumber: c.semesterNumber,
+        credits: c.credits,
+        workloadHours: c.workloadHours,
+        courseType: c.courseType,
+        prerequisites: c.prerequisites,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    try {
+      await batch.commit();
+      await writeAuditLog(
+        'PLANO_CURRICULAR_CARREGADO',
+        `Carregado modelo curricular "${tpl.label}" (${coursesToAdd.length} cadeiras).`,
+        profile.currentSemester
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `students/${uid}/curriculumCourses`);
+    }
+  }, [user, profile, curriculum, writeAuditLog]);
+
+  const loginAsDirector = useCallback(
+    async (identifier: string, password?: string): Promise<boolean> => {
+      const cleanId = identifier.trim().replace(/\s+/g, '');
+      const cleanPwd = (password || '').trim();
+      if (!cleanId) return false;
+
+      // 1. Procurar nos Diretores de Curso registados pelo Administrador (por NUIT ou e-mail)
+      const matchedDirector = registeredDirectors.find((d) => {
+        const dNuit = (d.nuit || '').replace(/\s+/g, '');
+        return (
+          (dNuit && dNuit === cleanId) ||
+          d.email.trim().toLowerCase() === cleanId.toLowerCase()
+        );
+      });
+
+      if (matchedDirector) {
+        if (matchedDirector.password && cleanPwd !== matchedDirector.password) {
+          return false;
+        }
+        setDirectorProfile(matchedDirector);
+        setCourseManagement((prev) => {
+          const updated: CourseManagementData = {
+            ...prev,
+            courseId: matchedDirector.courseId || prev.courseId,
+            courseName: matchedDirector.courseName || prev.courseName,
+            degree: matchedDirector.academicDegree || prev.degree,
+            universityName: matchedDirector.universityName || prev.universityName,
+            universityAcronym: matchedDirector.universityAcronym || prev.universityAcronym,
+            facultyName: matchedDirector.facultyName || prev.facultyName,
+            directorName: matchedDirector.fullName || prev.directorName,
+            directorTitle: matchedDirector.title || prev.directorTitle,
+            directorEmail: matchedDirector.email || prev.directorEmail,
+            directorPhone: matchedDirector.phone || prev.directorPhone,
+          };
+          try {
+            localStorage.setItem(COURSE_MGMT_STORAGE_KEY, JSON.stringify(updated));
+          } catch {
+            // ignore
+          }
+          return updated;
+        });
+        try {
+          localStorage.setItem(DIRECTOR_PROFILE_STORAGE_KEY, JSON.stringify(matchedDirector));
+        } catch {
+          // ignore
+        }
+      } else {
+        // 2. Procurar nos Docentes registados com NUIT
+        const matchedLecturer = lecturers.find((l) => {
+          const lNuit = (l.nuit || '').replace(/\s+/g, '');
+          return lNuit && lNuit === cleanId;
+        });
+        if (!matchedLecturer) {
+          return false;
+        }
+        if (matchedLecturer.password && cleanPwd !== matchedLecturer.password) {
+          return false;
+        }
+        const lecturerAsDirector: CourseDirectorProfile = {
+          ...directorProfile,
+          id: matchedLecturer.id,
+          fullName: matchedLecturer.fullName,
+          title: matchedLecturer.academicTitle,
+          nuit: matchedLecturer.nuit,
+          email: matchedLecturer.email,
+          phone: matchedLecturer.phone,
+          department: matchedLecturer.department,
+        };
+        setDirectorProfile(lecturerAsDirector);
+        try {
+          localStorage.setItem(DIRECTOR_PROFILE_STORAGE_KEY, JSON.stringify(lecturerAsDirector));
+        } catch {
+          // ignore
+        }
+      }
+
+      setCurrentRole('director');
+      setIsDirectorAuthenticated(true);
+      try {
+        localStorage.setItem(ROLE_STORAGE_KEY, 'director');
+        localStorage.setItem(DIRECTOR_AUTH_KEY, 'true');
+      } catch {
+        // ignore
+      }
+
+      if (curriculum.length === 0 && user && profile) {
+        try {
+          await loadCurriculumTemplate('informatica_aplicada');
+        } catch {
+          // non-blocking
+        }
+      }
+      return true;
+    },
+    [curriculum.length, directorProfile, lecturers, loadCurriculumTemplate, profile, registeredDirectors, user]
+  );
+
+  const logoutDirector = useCallback(() => {
+    setIsDirectorAuthenticated(false);
+    setCurrentRole('student');
+    try {
+      localStorage.removeItem(DIRECTOR_AUTH_KEY);
+      localStorage.setItem(ROLE_STORAGE_KEY, 'student');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const getLevelPerformanceReport = useCallback(
+    (level: number): LevelPerformanceReport => {
+      const assignmentsMap = new Map<string, { lecturerName: string; lecturerCategory: string }>();
+      subjectAssignments.forEach((a) => {
+        assignmentsMap.set(a.courseCode.toUpperCase(), {
+          lecturerName: a.primaryLecturerName,
+          lecturerCategory: a.primaryLecturerCategory,
+        });
+      });
+
+      return generateLevelPerformanceReport({
+        level,
+        academicYear: courseManagement.academicCalendarYear || '2024/2025',
+        curriculum,
+        subjects,
+        history,
+        assignmentsMap,
+      });
+    },
+    [courseManagement.academicCalendarYear, curriculum, history, subjectAssignments, subjects]
+  );
+
+  const createUniversity = async (
+    name: string,
+    acronym: string,
+    options?: { provinceId?: string; districtId?: string; logoUrl?: string }
+  ): Promise<CatalogUniversity> => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    const univId = sanitizeId(`univ_${acronym}_${Date.now().toString(36)}`);
+    const path = `universities/${univId}`;
+    try {
+      const cleanLogo = options?.logoUrl ? options.logoUrl.slice(0, 120000) : '';
+      const docData: Record<string, unknown> = {
+        name: name.trim().slice(0, 180),
+        acronym: acronym.trim().toUpperCase().slice(0, 24),
+        isActive: true,
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (options?.provinceId) docData.provinceId = options.provinceId.slice(0, 80);
+      if (options?.districtId) docData.districtId = options.districtId.slice(0, 80);
+      if (cleanLogo) docData.logoUrl = cleanLogo;
+
+      await setDoc(doc(db, 'universities', univId), docData);
+      const created: CatalogUniversity = {
+        id: univId,
+        name: name.trim(),
+        acronym: acronym.trim().toUpperCase(),
+        logoUrl: cleanLogo || undefined,
+        provinceId: options?.provinceId,
+        districtId: options?.districtId,
+        faculties: [],
+        isCustom: true,
+      };
+      setCustomUniversities((prev) => [...prev, created]);
+      return created;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  };
+
+  const updateUniversityLogo = async (universityId: string, logoUrl: string): Promise<void> => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    const cleanLogo = logoUrl.slice(0, 120000);
+    // Update the shared catalog university if user owns it (best-effort)
+    try {
+      await updateDoc(doc(db, 'universities', universityId), {
+        logoUrl: cleanLogo,
+        updatedAt: serverTimestamp(),
+      });
+      setCustomUniversities((prev) =>
+        prev.map((u) => (u.id === universityId ? { ...u, logoUrl: cleanLogo } : u))
+      );
+    } catch {
+      // Built-in or owned by another user; still apply to student's enrolled profile below
+    }
+
+    if (profile && profile.universityId === universityId) {
+      const path = `students/${user.uid}`;
+      try {
+        await updateDoc(doc(db, 'students', user.uid), {
+          universityLogoUrl: cleanLogo,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    }
+  };
+
+  const createFaculty = async (universityId: string, name: string): Promise<CatalogFaculty> => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    // Ensure parent university exists in Firestore if it came from builtin catalog
+    const builtinUniv = BUILTIN_UNIVERSITIES.find((u) => u.id === universityId);
+    if (builtinUniv) {
+      await setDoc(
+        doc(db, 'universities', universityId),
+        {
+          name: builtinUniv.name,
+          acronym: builtinUniv.acronym,
+          isActive: true,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: false }
+      ).catch(() => {
+        // already exists
+      });
+    }
+
+    const facultyId = sanitizeId(`fac_${name}_${Date.now().toString(36)}`);
+    const path = `universities/${universityId}/faculties/${facultyId}`;
+    try {
+      await setDoc(doc(db, 'universities', universityId, 'faculties', facultyId), {
+        universityId,
+        name: name.trim().slice(0, 180),
+        isActive: true,
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+      });
+      const created: CatalogFaculty = {
+        id: facultyId,
+        universityId,
+        name: name.trim(),
+        courses: [],
+        isCustom: true,
+      };
+      await loadCustomCatalog();
+      return created;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  };
+
+  const createCourse = async (
+    universityId: string,
+    facultyId: string,
+    data: { name: string; academicDegree: string; durationYears: number; totalSemesters: number; regime?: StudyRegime }
+  ): Promise<CatalogCourse> => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    // Ensure parent university & faculty exist in Firestore if from builtin catalog
+    const builtinUniv = BUILTIN_UNIVERSITIES.find((u) => u.id === universityId);
+    if (builtinUniv) {
+      await setDoc(doc(db, 'universities', universityId), {
+        name: builtinUniv.name,
+        acronym: builtinUniv.acronym,
+        isActive: true,
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+      const builtinFac = builtinUniv.faculties.find((f) => f.id === facultyId);
+      if (builtinFac) {
+        await setDoc(doc(db, 'universities', universityId, 'faculties', facultyId), {
+          universityId,
+          name: builtinFac.name,
+          isActive: true,
+          createdBy: user.uid,
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    }
+
+    const courseId = sanitizeId(`crs_${data.name}_${Date.now().toString(36)}`);
+    const path = `universities/${universityId}/faculties/${facultyId}/courses/${courseId}`;
+    try {
+      await setDoc(doc(db, 'universities', universityId, 'faculties', facultyId, 'courses', courseId), {
+        universityId,
+        facultyId,
+        name: data.name.trim().slice(0, 180),
+        academicDegree: data.academicDegree.trim().slice(0, 60),
+        durationYears: Number(data.durationYears),
+        totalSemesters: Number(data.totalSemesters),
+        regime: data.regime || 'Laboral',
+        isActive: true,
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+      });
+      await loadCustomCatalog();
+      return {
+        id: courseId,
+        universityId,
+        facultyId,
+        name: data.name.trim(),
+        academicDegree: data.academicDegree.trim(),
+        durationYears: Number(data.durationYears),
+        totalSemesters: Number(data.totalSemesters),
+        regime: data.regime || 'Laboral',
+        isCustom: true,
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  };
+
+  const registerStudentProfile: AcademicContextValue['registerStudentProfile'] = async (input) => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    const uid = user.uid;
+    const path = `students/${uid}`;
+
+    const fullName = (input.fullName || '').trim().slice(0, 140);
+    const studentNumber = (input.studentNumber || '').trim().toUpperCase().slice(0, 40);
+    const idDocumentNumber = (input.idDocumentNumber || '').trim().slice(0, 40);
+    const rawBirthDate = (input.birthDate || '').trim();
+    const birthDate = /^\d{4}-\d{2}-\d{2}$/.test(rawBirthDate) ? rawBirthDate : '2000-01-01';
+    const gender = (['Masculino', 'Feminino', 'Outro'].includes(input.gender) ? input.gender : 'Outro') as StudentProfile['gender'];
+    const phone = (input.phone || '').trim().slice(0, 30);
+    const email = (input.email || user.email || '').trim().slice(0, 150);
+    const address = (input.address || '').trim().slice(0, 250);
+    const photoUrl = typeof input.photoUrl === 'string' && input.photoUrl.length <= 120000 ? input.photoUrl : '';
+    const universityId = sanitizeId(input.universityId || 'univ_custom') || 'univ_custom';
+    const universityName = (input.universityName || '').trim().slice(0, 180);
+    const universityAcronym = (input.universityAcronym || '').trim().slice(0, 24);
+    const facultyId = sanitizeId(input.facultyId || 'fac_custom') || 'fac_custom';
+    const facultyName = (input.facultyName || '').trim().slice(0, 180);
+    const courseId = sanitizeId(input.courseId || 'crs_custom') || 'crs_custom';
+    const courseName = (input.courseName || '').trim().slice(0, 180);
+    const academicDegree = (input.academicDegree || 'Licenciatura').trim().slice(0, 60);
+    const courseDurationYears = Math.min(10, Math.max(1, Math.round(Number(input.courseDurationYears) || 4)));
+    const totalSemesters = Math.min(20, Math.max(1, Math.round(Number(input.totalSemesters) || 8)));
+    const admissionYear = Math.min(2100, Math.max(1980, Math.round(Number(input.admissionYear) || new Date().getFullYear())));
+
+    if (fullName.length < 2) throw new Error('O nome completo deve ter pelo menos 2 caracteres.');
+    if (studentNumber.length < 2) throw new Error('O código de estudante deve ter pelo menos 2 caracteres.');
+    if (idDocumentNumber.length < 4) throw new Error('O número de BI/Passaporte deve ter pelo menos 4 caracteres.');
+    if (phone.length < 6) throw new Error('O número de telefone deve ter pelo menos 6 dígitos.');
+    if (email.length < 5) throw new Error('A conta Google ligada não possui um endereço de e-mail válido.');
+    if (address.length < 3) throw new Error('O endereço deve ter pelo menos 3 caracteres.');
+    if (universityName.length < 2 || universityAcronym.length < 1) throw new Error('Dados da instituição inválidos.');
+    if (facultyName.length < 2 || courseName.length < 2) throw new Error('Dados da faculdade ou curso inválidos.');
+
+    const normalizedProfileFields: Record<string, unknown> = {
+      fullName,
+      studentNumber,
+      idDocumentNumber,
+      birthDate,
+      gender,
+      phone,
+      address,
+      photoUrl,
+      universityId,
+      universityName,
+      universityAcronym,
+      facultyId,
+      facultyName,
+      courseId,
+      courseName,
+      academicDegree,
+      courseDurationYears,
+      totalSemesters,
+      admissionYear,
+    };
+
+    if (input.provinceId) normalizedProfileFields.provinceId = String(input.provinceId).trim().slice(0, 80);
+    if (input.provinceName) normalizedProfileFields.provinceName = String(input.provinceName).trim().slice(0, 120);
+    if (input.districtId) normalizedProfileFields.districtId = String(input.districtId).trim().slice(0, 80);
+    if (input.districtName) normalizedProfileFields.districtName = String(input.districtName).trim().slice(0, 120);
+    if (input.regime && ['Laboral', 'Pós-laboral', 'EAD'].includes(input.regime)) {
+      normalizedProfileFields.regime = input.regime;
+    }
+    if (input.passwordHash) {
+      normalizedProfileFields.passwordHash = String(input.passwordHash).trim().slice(0, 128);
+    }
+    if (typeof input.universityLogoUrl === 'string' && input.universityLogoUrl.length > 0 && input.universityLogoUrl.length <= 120000) {
+      normalizedProfileFields.universityLogoUrl = input.universityLogoUrl;
+    }
+    if (input.curriculumPlanFileName) {
+      normalizedProfileFields.curriculumPlanFileName = String(input.curriculumPlanFileName).trim().slice(0, 180);
+    }
+    if (input.curriculumPlanFileUploadedAt) {
+      normalizedProfileFields.curriculumPlanFileUploadedAt = String(input.curriculumPlanFileUploadedAt).trim().slice(0, 40);
+    }
+
+    const studentRef = doc(db, 'students', uid);
+    let docAlreadyExists = false;
+    try {
+      const existingSnap = await getDoc(studentRef);
+      docAlreadyExists = existingSnap.exists();
+    } catch {
+      docAlreadyExists = false;
+    }
+
+    try {
+      if (docAlreadyExists) {
+        await updateDoc(studentRef, {
+          ...normalizedProfileFields,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(studentRef, {
+          ...normalizedProfileFields,
+          uid,
+          email,
+          currentSemester: 1,
+          curriculumLoaded: false,
+          courseCompleted: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, docAlreadyExists ? OperationType.UPDATE : OperationType.CREATE, path);
+    }
+
+    if (input.passwordHash) {
+      saveStudentCredential({
+        studentNumber,
+        passwordHash: String(input.passwordHash).trim().slice(0, 128),
+        fullName,
+        email,
+        phone,
+        uid,
+        courseName,
+        universityAcronym,
+        lastLoginAt: new Date().toISOString(),
+      });
+    }
+
+    // Aplicação automática de plano curricular se o curso estiver registado no sistema
+    const normCourse = courseName.toLowerCase();
+    let matchedTpl = null;
+    if (normCourse.includes('informática aplicada') || normCourse.includes('informatica aplicada')) {
+      matchedTpl = CURRICULUM_TEMPLATES.informatica_aplicada;
+    } else if (
+      normCourse.includes('informática') ||
+      normCourse.includes('informatica') ||
+      normCourse.includes('computação') ||
+      normCourse.includes('computacao') ||
+      normCourse.includes('software')
+    ) {
+      matchedTpl = CURRICULUM_TEMPLATES.informatica;
+    } else if (
+      normCourse.includes('gestão') ||
+      normCourse.includes('gestao') ||
+      normCourse.includes('economia') ||
+      normCourse.includes('administração') ||
+      normCourse.includes('administracao')
+    ) {
+      matchedTpl = CURRICULUM_TEMPLATES.gestao;
+    }
+
+    if (matchedTpl) {
+      const coursesPath = `students/${uid}/curriculumCourses`;
+      try {
+        const existingCurrSnap = await getDocs(
+          query(collection(db, 'students', uid, 'curriculumCourses'), where('uid', '==', uid), limit(120))
+        ).catch(() => null);
+        const existingIds = new Set(existingCurrSnap ? existingCurrSnap.docs.map((d) => d.id) : []);
+
+        const batch = writeBatch(db);
+        const coursesToSeed = matchedTpl.courses.filter((c) => c.semesterNumber <= totalSemesters);
+        let addedAny = false;
+        for (const c of coursesToSeed) {
+          const cid = sanitizeId(`cc_${c.semesterNumber}_${c.code}`);
+          if (existingIds.has(cid)) continue;
+          batch.set(doc(db, 'students', uid, 'curriculumCourses', cid), {
+            uid,
+            code: c.code.slice(0, 30),
+            name: c.name.slice(0, 160),
+            semesterNumber: Math.round(c.semesterNumber),
+            credits: Number(c.credits),
+            workloadHours: Math.round(c.workloadHours),
+            courseType: c.courseType,
+            prerequisites: c.prerequisites.slice(0, 10),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          addedAny = true;
+        }
+        if (addedAny) {
+          await batch.commit();
+        }
+        await updateDoc(studentRef, {
+          curriculumLoaded: true,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, coursesPath);
+      }
+    }
+
+    await writeAuditLog(
+      'REGISTO_ESTUDANTE',
+      `Conta académica criada para ${fullName} (${courseName} - ${universityAcronym}).`,
+      1
+    );
+  };
+
+  const updateStudentProfile: AcademicContextValue['updateStudentProfile'] = async (updates) => {
+    if (!user || !profile) throw new Error('Perfil não encontrado.');
+    const uid = user.uid;
+    const path = `students/${uid}`;
+    try {
+      const cleanUpdates: Record<string, unknown> = {};
+      if (updates.fullName !== undefined) cleanUpdates.fullName = updates.fullName.trim().slice(0, 140);
+      if (updates.idDocumentNumber !== undefined) cleanUpdates.idDocumentNumber = updates.idDocumentNumber.trim().slice(0, 40);
+      if (updates.birthDate !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(updates.birthDate.trim())) {
+        cleanUpdates.birthDate = updates.birthDate.trim();
+      }
+      if (updates.gender !== undefined) cleanUpdates.gender = updates.gender;
+      if (updates.phone !== undefined) cleanUpdates.phone = updates.phone.trim().slice(0, 30);
+      if (updates.address !== undefined) cleanUpdates.address = updates.address.trim().slice(0, 250);
+      if (updates.photoUrl !== undefined) {
+        cleanUpdates.photoUrl = updates.photoUrl.length <= 120000 ? updates.photoUrl : '';
+      }
+      if (updates.universityId !== undefined) cleanUpdates.universityId = sanitizeId(updates.universityId);
+      if (updates.universityName !== undefined) cleanUpdates.universityName = updates.universityName.trim().slice(0, 180);
+      if (updates.universityAcronym !== undefined) cleanUpdates.universityAcronym = updates.universityAcronym.trim().slice(0, 24);
+      if (updates.universityLogoUrl !== undefined && updates.universityLogoUrl.length <= 120000) {
+        cleanUpdates.universityLogoUrl = updates.universityLogoUrl;
+      }
+      if (updates.provinceId !== undefined) cleanUpdates.provinceId = updates.provinceId.trim().slice(0, 80);
+      if (updates.provinceName !== undefined) cleanUpdates.provinceName = updates.provinceName.trim().slice(0, 120);
+      if (updates.districtId !== undefined) cleanUpdates.districtId = updates.districtId.trim().slice(0, 80);
+      if (updates.districtName !== undefined) cleanUpdates.districtName = updates.districtName.trim().slice(0, 120);
+      if (updates.facultyId !== undefined) cleanUpdates.facultyId = sanitizeId(updates.facultyId);
+      if (updates.facultyName !== undefined) cleanUpdates.facultyName = updates.facultyName.trim().slice(0, 180);
+      if (updates.courseId !== undefined) cleanUpdates.courseId = sanitizeId(updates.courseId);
+      if (updates.courseName !== undefined) cleanUpdates.courseName = updates.courseName.trim().slice(0, 180);
+      if (updates.academicDegree !== undefined) cleanUpdates.academicDegree = updates.academicDegree.trim().slice(0, 60);
+      if (updates.courseDurationYears !== undefined) {
+        cleanUpdates.courseDurationYears = Math.min(10, Math.max(1, Math.round(Number(updates.courseDurationYears) || 4)));
+      }
+      if (updates.totalSemesters !== undefined) {
+        cleanUpdates.totalSemesters = Math.min(20, Math.max(1, Math.round(Number(updates.totalSemesters) || 8)));
+      }
+      if (updates.admissionYear !== undefined) {
+        cleanUpdates.admissionYear = Math.min(2100, Math.max(1980, Math.round(Number(updates.admissionYear) || new Date().getFullYear())));
+      }
+      if (updates.studentNumber !== undefined) cleanUpdates.studentNumber = updates.studentNumber.trim().toUpperCase().slice(0, 40);
+      if (updates.regime !== undefined) cleanUpdates.regime = updates.regime;
+      if (updates.passwordHash !== undefined) cleanUpdates.passwordHash = updates.passwordHash.trim().slice(0, 128);
+
+      await updateDoc(doc(db, 'students', uid), {
+        ...cleanUpdates,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const addCurriculumCourse: AcademicContextValue['addCurriculumCourse'] = async (course) => {
+    if (!user || !profile) throw new Error('Perfil não encontrado.');
+    const uid = user.uid;
+    const courseId = sanitizeId(`cc_${course.semesterNumber}_${course.code}_${Date.now().toString(36)}`);
+    const path = `students/${uid}/curriculumCourses/${courseId}`;
+    try {
+      await setDoc(doc(db, 'students', uid, 'curriculumCourses', courseId), {
+        uid,
+        code: course.code.trim().toUpperCase().slice(0, 30),
+        name: course.name.trim().slice(0, 160),
+        semesterNumber: Number(course.semesterNumber),
+        credits: Number(course.credits),
+        workloadHours: Number(course.workloadHours),
+        courseType: course.courseType,
+        prerequisites: course.prerequisites.slice(0, 10),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      // If curriculum was already generated, automatically add subject to that semester if semester is not closed
+      if (profile.curriculumLoaded) {
+        const semId = `sem_${course.semesterNumber}`;
+        const existingSem = semesters.find((s) => s.id === semId);
+        if (existingSem && existingSem.status !== 'closed') {
+          const subjectId = sanitizeId(`sub_${course.semesterNumber}_${courseId}`);
+          await setDoc(doc(db, 'students', uid, 'semesterSubjects', subjectId), {
+            uid,
+            semesterId: semId,
+            semesterNumber: Number(course.semesterNumber),
+            curriculumCourseId: courseId,
+            courseCode: course.code.trim().toUpperCase().slice(0, 30),
+            courseName: course.name.trim().slice(0, 160),
+            credits: Number(course.credits),
+            workloadHours: Number(course.workloadHours),
+            courseType: course.courseType,
+            lecturerName: '',
+            lecturerCategory: '',
+            lecturerContact: '',
+            test1: null,
+            test2: null,
+            assignment: null,
+            seminar: null,
+            practice: null,
+            frequencyGrade: null,
+            normalExamDate: '',
+            normalExamTime: '',
+            normalExamRoom: '',
+            normalExamGrade: null,
+            recurrenceExamDate: '',
+            recurrenceExamTime: '',
+            recurrenceExamRoom: '',
+            recurrenceExamGrade: null,
+            examGrade: null,
+            finalGrade: null,
+            result: 'Pendente',
+            isLocked: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  };
+
+  const removeCurriculumCourse = async (courseId: string) => {
+    if (!user) return;
+    const uid = user.uid;
+    const path = `students/${uid}/curriculumCourses/${courseId}`;
+    try {
+      await deleteDoc(doc(db, 'students', uid, 'curriculumCourses', courseId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    }
+  };
+
+  const generateSemestersFromCurriculum = async () => {
+    if (!user || !profile) throw new Error('Perfil não encontrado.');
+    const uid = user.uid;
+    const batch = writeBatch(db);
+
+    const existingSemIds = new Set(semesters.map((s) => s.id));
+    const existingSubjCourseIds = new Set(subjects.map((s) => s.curriculumCourseId));
+
+    const totalSems = Math.max(
+      profile.totalSemesters,
+      ...curriculum.map((c) => c.semesterNumber)
+    );
+
+    for (let semNum = 1; semNum <= totalSems; semNum++) {
+      const semId = `sem_${semNum}`;
+      if (!existingSemIds.has(semId)) {
+        const yearOffset = Math.floor((semNum - 1) / 2);
+        const acadYear = String(profile.admissionYear + yearOffset);
+        const isFirstHalf = semNum % 2 === 1;
+        const startDate = isFirstHalf ? `${acadYear}-02-01` : `${acadYear}-08-01`;
+        const endDate = isFirstHalf ? `${acadYear}-06-30` : `${acadYear}-12-31`;
+
+        batch.set(doc(db, 'students', uid, 'semesters', semId), {
+          uid,
+          semesterNumber: semNum,
+          academicYear: acadYear,
+          startDate,
+          endDate,
+          status: 'not_started',
+          rejectionReason: '',
+          enrollmentProof: null,
+          paymentProof: null,
+          examsGenerated: false,
+          validatedAt: '',
+          closedAt: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    for (const c of curriculum) {
+      if (!existingSubjCourseIds.has(c.id)) {
+        const semId = `sem_${c.semesterNumber}`;
+        const subjId = sanitizeId(`sub_${c.semesterNumber}_${c.id}`);
+        batch.set(doc(db, 'students', uid, 'semesterSubjects', subjId), {
+          uid,
+          semesterId: semId,
+          semesterNumber: c.semesterNumber,
+          curriculumCourseId: c.id,
+          courseCode: c.code,
+          courseName: c.name,
+          credits: c.credits,
+          workloadHours: c.workloadHours,
+          courseType: c.courseType,
+          lecturerName: '',
+          lecturerCategory: '',
+          lecturerContact: '',
+          test1: null,
+          test2: null,
+          assignment: null,
+          seminar: null,
+          practice: null,
+          frequencyGrade: null,
+          normalExamDate: '',
+          normalExamTime: '',
+          normalExamRoom: '',
+          normalExamGrade: null,
+          recurrenceExamDate: '',
+          recurrenceExamTime: '',
+          recurrenceExamRoom: '',
+          recurrenceExamGrade: null,
+          examGrade: null,
+          finalGrade: null,
+          result: 'Pendente',
+          isLocked: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    batch.update(doc(db, 'students', uid), {
+      curriculumLoaded: true,
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      await writeAuditLog(
+        'GERACAO_SEMESTRES',
+        `Gerados automaticamente ${totalSems} semestres e organizadas ${curriculum.length} cadeiras.`,
+        profile.currentSemester
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `students/${uid}/semesters`);
+    }
+  };
+
+  const submitSemesterEnrollment: AcademicContextValue['submitSemesterEnrollment'] = async ({
+    semesterId,
+    academicYear,
+    startDate,
+    endDate,
+    enrollmentProof,
+    paymentProof,
+    enrollmentSlip,
+  }) => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    const uid = user.uid;
+    const sem = semesters.find((s) => s.id === semesterId);
+    if (!sem) throw new Error('Semestre não encontrado.');
+
+    let resolvedYear = academicYear.trim();
+    let resolvedStart = startDate;
+    let resolvedEnd = endDate;
+
+    if (enrollmentSlip) {
+      const validation = validateEnrollmentSlipAgainstLevel({
+        slip: enrollmentSlip,
+        formAcademicYear: academicYear,
+        targetSemesterNumber: sem.semesterNumber,
+        profile,
+        semesters,
+      });
+      if (!validation.valid) {
+        throw new Error(validation.errors[0]);
+      }
+      if (validation.detectedYear) {
+        resolvedYear = validation.detectedYear;
+        const isFirstHalf = sem.semesterNumber % 2 === 1;
+        if (!resolvedStart.startsWith(resolvedYear)) {
+          resolvedStart = isFirstHalf ? `${resolvedYear}-02-01` : `${resolvedYear}-08-01`;
+        }
+        if (!resolvedEnd.startsWith(resolvedYear)) {
+          resolvedEnd = isFirstHalf ? `${resolvedYear}-06-30` : `${resolvedYear}-12-31`;
+        }
+      }
+    }
+
+    const level = Math.ceil(sem.semesterNumber / 2);
+    const siblingSemNumber = sem.semesterNumber % 2 === 1 ? sem.semesterNumber + 1 : sem.semesterNumber - 1;
+    const siblingSem = semesters.find((s) => s.semesterNumber === siblingSemNumber);
+
+    const path = `students/${uid}/semesters/${semesterId}`;
+    try {
+      const batch = writeBatch(db);
+      const payload: Record<string, unknown> = {
+        academicYear: resolvedYear,
+        startDate: resolvedStart,
+        endDate: resolvedEnd,
+        enrollmentProof,
+        paymentProof,
+        status: 'pending',
+        rejectionReason: '',
+        updatedAt: serverTimestamp(),
+      };
+      if (enrollmentSlip !== undefined) {
+        payload.enrollmentSlip = enrollmentSlip;
+      }
+      batch.update(doc(db, 'students', uid, 'semesters', semesterId), payload);
+
+      // Garantir que o outro semestre do mesmo nível (se ainda não iniciado) acompanha o ano validado
+      if (
+        siblingSem &&
+        siblingSem.status === 'not_started' &&
+        /^\d{4}$/.test(resolvedYear) &&
+        siblingSem.academicYear !== resolvedYear
+      ) {
+        const isSiblingFirstHalf = siblingSem.semesterNumber % 2 === 1;
+        batch.update(doc(db, 'students', uid, 'semesters', siblingSem.id), {
+          academicYear: resolvedYear,
+          startDate: isSiblingFirstHalf ? `${resolvedYear}-02-01` : `${resolvedYear}-08-01`,
+          endDate: isSiblingFirstHalf ? `${resolvedYear}-06-30` : `${resolvedYear}-12-31`,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      await writeAuditLog(
+        'INSCRICAO_SEMESTRAL',
+        `Submetidos comprovativos de inscrição e pagamento para o ${level}º Nível (${sem.semesterNumber}º Semestre · Ano Lectivo ${resolvedYear}).`,
+        sem.semesterNumber
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const saveSemesterEnrollmentSlip: AcademicContextValue['saveSemesterEnrollmentSlip'] = async (
+    semesterId,
+    enrollmentSlip,
+    enrollmentProof
+  ) => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    const uid = user.uid;
+    const sem = semesters.find((s) => s.id === semesterId);
+    if (!sem) throw new Error('Semestre não encontrado.');
+    if (sem.status !== 'validated') {
+      throw new Error('Apenas semestres validados permitem actualização directa da ficha.');
+    }
+
+    const slipYear = enrollmentSlip.academicYear?.trim();
+    const validation = validateEnrollmentSlipAgainstLevel({
+      slip: enrollmentSlip,
+      formAcademicYear: slipYear || sem.academicYear,
+      targetSemesterNumber: sem.semesterNumber,
+      profile,
+      semesters,
+    });
+    if (!validation.valid) {
+      throw new Error(validation.errors[0]);
+    }
+
+    const resolvedYear = validation.detectedYear || sem.academicYear;
+    const workload = evaluateEnrollmentSlipWorkload({
+      slip: enrollmentSlip,
+      curriculum,
+      targetSemesterNumber: sem.semesterNumber,
+    });
+    if (!workload.valid) {
+      throw new Error(workload.message);
+    }
+
+    const isFirstHalf = sem.semesterNumber % 2 === 1;
+    const resolvedStart = sem.startDate.startsWith(resolvedYear)
+      ? sem.startDate
+      : isFirstHalf
+        ? `${resolvedYear}-02-01`
+        : `${resolvedYear}-08-01`;
+    const resolvedEnd = sem.endDate.startsWith(resolvedYear)
+      ? sem.endDate
+      : isFirstHalf
+        ? `${resolvedYear}-06-30`
+        : `${resolvedYear}-12-31`;
+
+    const siblingSemNumber = sem.semesterNumber % 2 === 1 ? sem.semesterNumber + 1 : sem.semesterNumber - 1;
+    const siblingSem = semesters.find((s) => s.semesterNumber === siblingSemNumber);
+
+    const existingCourseIdsInSem = new Set(
+      subjects.filter((s) => s.semesterId === semesterId).map((s) => s.curriculumCourseId)
+    );
+    const newlyActivatedBacklogs: string[] = [];
+
+    const path = `students/${uid}/semesters/${semesterId}`;
+    try {
+      const batch = writeBatch(db);
+      const payload: Record<string, unknown> = {
+        academicYear: resolvedYear,
+        startDate: resolvedStart,
+        endDate: resolvedEnd,
+        enrollmentSlip,
+        updatedAt: serverTimestamp(),
+      };
+      if (enrollmentProof) {
+        payload.enrollmentProof = enrollmentProof;
+      }
+      batch.update(doc(db, 'students', uid, 'semesters', semesterId), payload);
+
+      // Activate matching subjects from multiple levels (backlog / regular) listed on the slip
+      for (const item of workload.acceptedSubjects) {
+        const c = item.course;
+        if (existingCourseIdsInSem.has(c.id)) continue;
+        const subjId = sanitizeId(`sub_${sem.semesterNumber}_${c.id}`);
+        batch.set(doc(db, 'students', uid, 'semesterSubjects', subjId), {
+          uid,
+          semesterId,
+          semesterNumber: sem.semesterNumber,
+          curriculumCourseId: c.id,
+          courseCode: c.code,
+          courseName: c.name,
+          credits: c.credits,
+          workloadHours: c.workloadHours,
+          courseType: c.courseType,
+          lecturerName: '',
+          lecturerCategory: '',
+          lecturerContact: '',
+          test1: null,
+          test2: null,
+          assignment: null,
+          seminar: null,
+          practice: null,
+          frequencyGrade: null,
+          normalExamDate: '',
+          normalExamTime: '',
+          normalExamRoom: '',
+          normalExamGrade: null,
+          recurrenceExamDate: '',
+          recurrenceExamTime: '',
+          recurrenceExamRoom: '',
+          recurrenceExamGrade: null,
+          examGrade: null,
+          finalGrade: null,
+          result: 'Pendente',
+          isLocked: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        existingCourseIdsInSem.add(c.id);
+        newlyActivatedBacklogs.push(c.name);
+      }
+
+      if (
+        siblingSem &&
+        siblingSem.status === 'not_started' &&
+        /^\d{4}$/.test(resolvedYear) &&
+        siblingSem.academicYear !== resolvedYear
+      ) {
+        const isSiblingFirstHalf = siblingSem.semesterNumber % 2 === 1;
+        batch.update(doc(db, 'students', uid, 'semesters', siblingSem.id), {
+          academicYear: resolvedYear,
+          startDate: isSiblingFirstHalf ? `${resolvedYear}-02-01` : `${resolvedYear}-08-01`,
+          endDate: isSiblingFirstHalf ? `${resolvedYear}-06-30` : `${resolvedYear}-12-31`,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+      await writeAuditLog(
+        'VALIDACAO_ANO_INSCRICAO',
+        `Ficha de inscrição actualizada e ano lectivo ${resolvedYear} confirmado para o ${Math.ceil(sem.semesterNumber / 2)}º Nível (${sem.semesterNumber}º Sem.).${
+          newlyActivatedBacklogs.length > 0
+            ? ` Activadas ${newlyActivatedBacklogs.length} cadeira(s) adicional(is) / em atraso respeitando a carga horária (${workload.totalWorkloadHours}h/${workload.maxWorkloadHours}h).`
+            : ''
+        }`,
+        sem.semesterNumber
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const validateSemester = async (semesterId: string) => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    const uid = user.uid;
+    const sem = semesters.find((s) => s.id === semesterId);
+    if (!sem) throw new Error('Semestre não encontrado.');
+
+    if (!sem.enrollmentProof || !sem.paymentProof) {
+      throw new Error(
+        'Regra RG01/RG02: Nenhum semestre pode ser activado sem comprovativo de inscrição e comprovativo de pagamento.'
+      );
+    }
+
+    if (sem.enrollmentSlip) {
+      const validation = validateEnrollmentSlipAgainstLevel({
+        slip: sem.enrollmentSlip,
+        formAcademicYear: sem.academicYear,
+        targetSemesterNumber: sem.semesterNumber,
+        profile,
+        semesters,
+      });
+      if (!validation.valid) {
+        throw new Error(`Validação do ano da inscrição falhou: ${validation.errors[0]}`);
+      }
+    }
+
+    const existingSemSubjects = subjects.filter((s) => s.semesterId === semesterId);
+    const existingCourseIds = new Set(existingSemSubjects.map((s) => s.curriculumCourseId));
+    const extraSubjectsToCreate: SemesterSubject[] = [];
+
+    if (sem.enrollmentSlip) {
+      const workload = evaluateEnrollmentSlipWorkload({
+        slip: sem.enrollmentSlip,
+        curriculum,
+        targetSemesterNumber: sem.semesterNumber,
+      });
+      if (!workload.valid) {
+        throw new Error(workload.message);
+      }
+
+      for (const item of workload.acceptedSubjects) {
+        const c = item.course;
+        if (existingCourseIds.has(c.id)) continue;
+        const subjId = sanitizeId(`sub_${sem.semesterNumber}_${c.id}`);
+        extraSubjectsToCreate.push({
+          id: subjId,
+          uid,
+          semesterId,
+          semesterNumber: sem.semesterNumber,
+          curriculumCourseId: c.id,
+          courseCode: c.code,
+          courseName: c.name,
+          credits: c.credits,
+          workloadHours: c.workloadHours,
+          courseType: c.courseType,
+          lecturerName: '',
+          lecturerCategory: '',
+          lecturerContact: '',
+          test1: null,
+          test2: null,
+          assignment: null,
+          seminar: null,
+          practice: null,
+          frequencyGrade: null,
+          normalExamDate: '',
+          normalExamTime: '',
+          normalExamRoom: '',
+          normalExamGrade: null,
+          recurrenceExamDate: '',
+          recurrenceExamTime: '',
+          recurrenceExamRoom: '',
+          recurrenceExamGrade: null,
+          examGrade: null,
+          finalGrade: null,
+          result: 'Pendente',
+          isLocked: false,
+        });
+        existingCourseIds.add(c.id);
+      }
+    }
+
+    const semSubjects = [...existingSemSubjects, ...extraSubjectsToCreate];
+    const schedules = generateConflictFreeExamSchedule(semSubjects, sem.endDate, profile?.regime);
+    const scheduleById = new Map(schedules.map((s) => [s.subjectId, s]));
+
+    const siblingSemNumber = sem.semesterNumber % 2 === 1 ? sem.semesterNumber + 1 : sem.semesterNumber - 1;
+    const siblingSem = semesters.find((s) => s.semesterNumber === siblingSemNumber);
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'students', uid, 'semesters', semesterId), {
+      status: 'validated',
+      rejectionReason: '',
+      validatedAt: new Date().toISOString(),
+      examsGenerated: true,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (
+      siblingSem &&
+      siblingSem.status === 'not_started' &&
+      /^\d{4}$/.test(sem.academicYear) &&
+      siblingSem.academicYear !== sem.academicYear
+    ) {
+      const isSiblingFirstHalf = siblingSem.semesterNumber % 2 === 1;
+      batch.update(doc(db, 'students', uid, 'semesters', siblingSem.id), {
+        academicYear: sem.academicYear,
+        startDate: isSiblingFirstHalf ? `${sem.academicYear}-02-01` : `${sem.academicYear}-08-01`,
+        endDate: isSiblingFirstHalf ? `${sem.academicYear}-06-30` : `${sem.academicYear}-12-31`,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const extra of extraSubjectsToCreate) {
+      const sched = scheduleById.get(extra.id);
+      batch.set(doc(db, 'students', uid, 'semesterSubjects', extra.id), {
+        uid,
+        semesterId: extra.semesterId,
+        semesterNumber: extra.semesterNumber,
+        curriculumCourseId: extra.curriculumCourseId,
+        courseCode: extra.courseCode,
+        courseName: extra.courseName,
+        credits: extra.credits,
+        workloadHours: extra.workloadHours,
+        courseType: extra.courseType,
+        lecturerName: '',
+        lecturerCategory: '',
+        lecturerContact: '',
+        test1: null,
+        test2: null,
+        assignment: null,
+        seminar: null,
+        practice: null,
+        frequencyGrade: null,
+        normalExamDate: sched?.normalExamDate || '',
+        normalExamTime: sched?.normalExamTime || '',
+        normalExamRoom: sched?.normalExamRoom || '',
+        normalExamGrade: null,
+        recurrenceExamDate: sched?.recurrenceExamDate || '',
+        recurrenceExamTime: sched?.recurrenceExamTime || '',
+        recurrenceExamRoom: sched?.recurrenceExamRoom || '',
+        recurrenceExamGrade: null,
+        examGrade: null,
+        finalGrade: null,
+        result: 'Pendente',
+        isLocked: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    for (const existing of existingSemSubjects) {
+      const sched = scheduleById.get(existing.id);
+      if (!sched) continue;
+      batch.update(doc(db, 'students', uid, 'semesterSubjects', sched.subjectId), {
+        normalExamDate: sched.normalExamDate,
+        normalExamTime: sched.normalExamTime,
+        normalExamRoom: sched.normalExamRoom,
+        recurrenceExamDate: sched.recurrenceExamDate,
+        recurrenceExamTime: sched.recurrenceExamTime,
+        recurrenceExamRoom: sched.recurrenceExamRoom,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    try {
+      await batch.commit();
+      await writeAuditLog(
+        'VALIDACAO_SEMESTRE',
+        `Semestre ${sem.semesterNumber}º (${Math.ceil(sem.semesterNumber / 2)}º Nível · Ano ${sem.academicYear}) validado com sucesso. Disponibilizadas ${semSubjects.length} cadeiras${
+          extraSubjectsToCreate.length > 0
+            ? ` (incluindo ${extraSubjectsToCreate.length} em atraso / multi-nível da ficha)`
+            : ''
+        } e gerados horários de exame sem conflitos.`,
+        sem.semesterNumber
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `students/${uid}/semesters/${semesterId}`);
+    }
+  };
+
+  const rejectSemester = async (semesterId: string, reason: string) => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    const uid = user.uid;
+    const sem = semesters.find((s) => s.id === semesterId);
+    if (!sem) throw new Error('Semestre não encontrado.');
+
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      throw new Error('Indique o motivo da rejeição documental (mínimo 3 caracteres).');
+    }
+
+    const path = `students/${uid}/semesters/${semesterId}`;
+    try {
+      await updateDoc(doc(db, 'students', uid, 'semesters', semesterId), {
+        status: 'rejected',
+        rejectionReason: cleanReason.slice(0, 400),
+        updatedAt: serverTimestamp(),
+      });
+      await writeAuditLog(
+        'REJEICAO_INSCRICAO',
+        `Inscrição do ${sem.semesterNumber}º Semestre rejeitada: ${cleanReason}`,
+        sem.semesterNumber
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const updateSubjectLecturer: AcademicContextValue['updateSubjectLecturer'] = async (
+    subjectId,
+    lecturerName,
+    lecturerCategory,
+    lecturerContact
+  ) => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    const subj = subjects.find((s) => s.id === subjectId);
+    if (!subj) throw new Error('Cadeira não encontrada.');
+    const sem = semesters.find((s) => s.id === subj.semesterId);
+    if (!sem || sem.status !== 'validated') {
+      throw new Error('Regra RG03: Não é possível registar docentes enquanto o semestre não estiver validado.');
+    }
+    if (subj.lecturerLockedByDirector) {
+      throw new Error('O docente desta cadeira foi oficialmente atribuído pelo Diretor do Curso. Os dados não podem ser alterados pelo estudante.');
+    }
+    if (lecturerName.trim().length < 2) {
+      throw new Error('Regra RG04/RG05: Indique o nome completo do docente.');
+    }
+    const normalizedLecturerName = lecturerName.trim().toLowerCase();
+    const otherSubjectsWithSameLecturer = subjects.filter(
+      (s) => s.semesterNumber === subj.semesterNumber && s.id !== subjectId && s.lecturerName.trim().toLowerCase() === normalizedLecturerName
+    );
+    if (otherSubjectsWithSameLecturer.length >= 3) {
+      throw new Error('Regra institucional: Um docente pode ser atribuído no máximo a 3 cadeiras por semestre.');
+    }
+    if (lecturerContact.trim().length < 3) {
+      throw new Error(
+        'Indique o contacto do docente (telefone ou e-mail) para garantir a comunicação entre estudante e docente.'
+      );
+    }
+
+    const path = `students/${user.uid}/semesterSubjects/${subjectId}`;
+    try {
+      await updateDoc(doc(db, 'students', user.uid, 'semesterSubjects', subjectId), {
+        lecturerName: lecturerName.trim().slice(0, 140),
+        lecturerCategory: lecturerCategory.trim().slice(0, 80),
+        lecturerContact: lecturerContact.trim().slice(0, 120),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const updateSubjectExamSchedule: AcademicContextValue['updateSubjectExamSchedule'] = async (
+    subjectId,
+    examType,
+    date,
+    time,
+    room
+  ) => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    const subj = subjects.find((s) => s.id === subjectId);
+    if (!subj) throw new Error('Cadeira não encontrada.');
+    const sem = semesters.find((s) => s.id === subj.semesterId);
+    if (!sem || sem.status !== 'validated') {
+      throw new Error('Regra RG03: O semestre precisa estar validado para editar horários de exame.');
+    }
+
+    const semSubjects = subjects.filter((s) => s.semesterId === subj.semesterId);
+    const conflict = findExamScheduleConflict(semSubjects, subjectId, examType, date, time);
+    if (conflict) {
+      throw new Error(conflict);
+    }
+
+    if (profile?.regime === 'EAD') {
+      const eadError = validateEadExamSchedule(semSubjects, subjectId, examType, date, time);
+      if (eadError) {
+        throw new Error(eadError);
+      }
+    }
+
+    const path = `students/${user.uid}/semesterSubjects/${subjectId}`;
+    try {
+      if (examType === 'normal') {
+        const cleanDate = date.slice(0, 10);
+        const autoRecurrenceDate = addDaysToYMD(cleanDate, RECURRENCE_DELAY_DAYS);
+        await updateDoc(doc(db, 'students', user.uid, 'semesterSubjects', subjectId), {
+          normalExamDate: cleanDate,
+          normalExamTime: time.trim().slice(0, 25),
+          normalExamRoom: room.trim().slice(0, 40),
+          recurrenceExamDate: autoRecurrenceDate || subj.recurrenceExamDate,
+          recurrenceExamTime: subj.recurrenceExamTime || time.trim().slice(0, 25),
+          recurrenceExamRoom: subj.recurrenceExamRoom || room.trim().slice(0, 40),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(doc(db, 'students', user.uid, 'semesterSubjects', subjectId), {
+          recurrenceExamDate: date.slice(0, 10),
+          recurrenceExamTime: time.trim().slice(0, 25),
+          recurrenceExamRoom: room.trim().slice(0, 40),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const regenerateSemesterExams = async (semesterId: string) => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    const sem = semesters.find((s) => s.id === semesterId);
+    if (!sem || sem.status !== 'validated') {
+      throw new Error('O semestre precisa estar validado.');
+    }
+    const semSubjects = subjects.filter((s) => s.semesterId === semesterId);
+    const schedules = generateConflictFreeExamSchedule(semSubjects, sem.endDate, profile?.regime);
+    const batch = writeBatch(db);
+    for (const sched of schedules) {
+      batch.update(doc(db, 'students', user.uid, 'semesterSubjects', sched.subjectId), {
+        normalExamDate: sched.normalExamDate,
+        normalExamTime: sched.normalExamTime,
+        normalExamRoom: sched.normalExamRoom,
+        recurrenceExamDate: sched.recurrenceExamDate,
+        recurrenceExamTime: sched.recurrenceExamTime,
+        recurrenceExamRoom: sched.recurrenceExamRoom,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.update(doc(db, 'students', user.uid, 'semesters', semesterId), {
+      examsGenerated: true,
+      updatedAt: serverTimestamp(),
+    });
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `students/${user.uid}/semesterSubjects`);
+    }
+  };
+
+  const generateAllExamsSchedule: AcademicContextValue['generateAllExamsSchedule'] = async () => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    const uid = user.uid;
+
+    // Collect all enrolled/active semesters (excluding rejected)
+    const activeSemesters = semesters.filter((s) => {
+      if (s.status === 'rejected') return false;
+      const hasSubmittedDocs = Boolean(s.enrollmentSlip || (s.enrollmentProof && s.paymentProof));
+      return (
+        s.status === 'validated' ||
+        s.status === 'closed' ||
+        (s.status === 'pending' && hasSubmittedDocs)
+      );
+    });
+
+    if (activeSemesters.length === 0) {
+      throw new Error('Não existem semestres inscritos para gerar o horário de exames.');
+    }
+
+    const activeSemIds = new Set(activeSemesters.map((s) => s.id));
+    const activeSemNums = new Set(activeSemesters.map((s) => s.semesterNumber));
+
+    // Identify unresolved backlog (failed) subjects across all semesters & history
+    const unresolvedKeys = new Set(getUnresolvedFailedSubjects(subjects, history).map((f) => f.key));
+    const isUnresolvedBacklog = (s: SemesterSubject) => {
+      if (s.result !== 'Reprovado') return false;
+      const key = s.courseCode?.trim()
+        ? `CODE:${s.courseCode.trim().toUpperCase()}`
+        : `NAME:${s.courseName
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim()}`;
+      return unresolvedKeys.has(key);
+    };
+
+    // Gather ALL subjects from all active/enrolled levels + ALL unresolved arrears/backlog subjects
+    const targetMap = new Map<string, SemesterSubject>();
+    for (const s of subjects) {
+      const inActiveSem = activeSemIds.has(s.semesterId) || activeSemNums.has(s.semesterNumber);
+      const isBacklog = isUnresolvedBacklog(s);
+      if (inActiveSem && s.result !== 'Aprovado') {
+        targetMap.set(s.id, s);
+      } else if (isBacklog) {
+        targetMap.set(s.id, s);
+      }
+    }
+
+    // Fallback: if all enrolled subjects are already marked approved, still schedule validated semester subjects
+    if (targetMap.size === 0) {
+      for (const s of subjects) {
+        if (activeSemIds.has(s.semesterId) || activeSemNums.has(s.semesterNumber)) {
+          targetMap.set(s.id, s);
+        }
+      }
+    }
+
+    const allToSchedule = Array.from(targetMap.values());
+    if (allToSchedule.length === 0) {
+      throw new Error('Ainda não existem cadeiras carregadas nos semestres inscritos.');
+    }
+
+    // Choose the latest semester end date as anchor for exam scheduling
+    const sortedEndDates = activeSemesters
+      .map((s) => s.endDate)
+      .filter((d): d is string => Boolean(d))
+      .sort();
+    const anchorEndDate =
+      sortedEndDates[sortedEndDates.length - 1] || new Date().toISOString().slice(0, 10);
+
+    const schedules = generateConflictFreeExamSchedule(allToSchedule, anchorEndDate, profile?.regime);
+    const backlogCount = allToSchedule.filter((s) => isUnresolvedBacklog(s)).length;
+    const levelSet = new Set(allToSchedule.map((s) => Math.ceil(s.semesterNumber / 2)));
+
+    // Commit in safe chunks (< 450 ops per Firestore batch)
+    const operations: Array<{ type: 'subject' | 'semester'; id: string; payload: Record<string, unknown> }> = [];
+    for (const sched of schedules) {
+      operations.push({
+        type: 'subject',
+        id: sched.subjectId,
+        payload: {
+          normalExamDate: sched.normalExamDate,
+          normalExamTime: sched.normalExamTime,
+          normalExamRoom: sched.normalExamRoom,
+          recurrenceExamDate: sched.recurrenceExamDate,
+          recurrenceExamTime: sched.recurrenceExamTime,
+          recurrenceExamRoom: sched.recurrenceExamRoom,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+    for (const sem of activeSemesters) {
+      operations.push({
+        type: 'semester',
+        id: sem.id,
+        payload: {
+          examsGenerated: true,
+          updatedAt: serverTimestamp(),
+        },
+      });
+    }
+
+    try {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < operations.length; i += CHUNK_SIZE) {
+        const batch = writeBatch(db);
+        const chunk = operations.slice(i, i + CHUNK_SIZE);
+        for (const op of chunk) {
+          if (op.type === 'subject') {
+            batch.update(doc(db, 'students', uid, 'semesterSubjects', op.id), op.payload);
+          } else {
+            batch.update(doc(db, 'students', uid, 'semesters', op.id), op.payload);
+          }
+        }
+        await batch.commit();
+      }
+
+      const maxSemNum = Math.max(...activeSemesters.map((s) => s.semesterNumber));
+      await writeAuditLog(
+        'GERACAO_HORARIO_COMPLETO',
+        `Horário completo gerado para ${schedules.length} cadeira(s) em ${levelSet.size} nível(is) (${backlogCount} em atraso). Recorrência agendada exactamente ${RECURRENCE_DELAY_DAYS} dias após cada Exame Normal.`,
+        maxSemNum
+      );
+
+      return {
+        scheduledCount: schedules.length,
+        backlogCount,
+        levelCount: levelSet.size,
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `students/${uid}/semesterSubjects`);
+      throw err;
+    }
+  };
+
+  const updateSubjectAssessments: AcademicContextValue['updateSubjectAssessments'] = async (
+    subjectId,
+    scores
+  ) => {
+    if (!user) throw new Error('Sessão não iniciada.');
+    const subj = subjects.find((s) => s.id === subjectId);
+    if (!subj) throw new Error('Cadeira não encontrada.');
+    const sem = semesters.find((s) => s.id === subj.semesterId);
+    if (!sem || sem.status !== 'validated') {
+      throw new Error('Regra RG03: Não é possível registar notas enquanto o semestre não estiver validado.');
+    }
+
+    const isBacklog = isBacklogSubjectAttempt(subj, curriculum, subjects, history);
+    const computed = computeSubjectGrades({ ...scores, isBacklog });
+    const path = `students/${user.uid}/semesterSubjects/${subjectId}`;
+    try {
+      await updateDoc(doc(db, 'students', user.uid, 'semesterSubjects', subjectId), {
+        test1: isBacklog ? null : scores.test1,
+        test2: isBacklog ? null : scores.test2,
+        assignment: isBacklog ? null : scores.assignment,
+        seminar: isBacklog ? null : scores.seminar,
+        practice: isBacklog ? null : scores.practice,
+        frequencyGrade: isBacklog ? null : computed.frequencyGrade,
+        normalExamGrade: scores.normalExamGrade,
+        recurrenceExamGrade: scores.recurrenceExamGrade,
+        examGrade: computed.examGrade,
+        finalGrade: computed.finalGrade,
+        result: computed.result,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, path);
+    }
+  };
+
+  const closeSemester = async (semesterId: string) => {
+    if (!user || !profile) throw new Error('Sessão não iniciada.');
+    const uid = user.uid;
+    const sem = semesters.find((s) => s.id === semesterId);
+    if (!sem) throw new Error('Semestre não encontrado.');
+    if (sem.status !== 'validated') {
+      throw new Error('Apenas semestres validados podem ser encerrados.');
+    }
+
+    const semSubjects = subjects.filter((s) => s.semesterId === semesterId);
+    if (semSubjects.length === 0) {
+      throw new Error('Não existem cadeiras associadas a este semestre.');
+    }
+
+    const missingGrades = semSubjects.filter((s) => s.finalGrade === null);
+    if (missingGrades.length > 0) {
+      throw new Error(
+        `Regra RG11/RG14: Existem ${missingGrades.length} cadeira(s) sem nota final (${missingGrades.map((m) => m.courseName).join(', ')}).`
+      );
+    }
+
+    const missingLecturers = semSubjects.filter((s) => s.lecturerName.trim().length < 2);
+    if (missingLecturers.length > 0) {
+      throw new Error(
+        `Regra RG04/RG05: Existem cadeiras sem docente registado (${missingLecturers.map((m) => m.courseName).join(', ')}).`
+      );
+    }
+
+    const batch = writeBatch(db);
+    const nowIso = new Date().toISOString();
+
+    // 1. Close semester
+    batch.update(doc(db, 'students', uid, 'semesters', semesterId), {
+      status: 'closed',
+      closedAt: nowIso,
+      updatedAt: serverTimestamp(),
+    });
+
+    // 2. Lock subjects & write immutable academicHistory entries
+    for (const s of semSubjects) {
+      batch.update(doc(db, 'students', uid, 'semesterSubjects', s.id), {
+        isLocked: true,
+        updatedAt: serverTimestamp(),
+      });
+
+      const historyId = sanitizeId(`hist_${sem.semesterNumber}_${s.id}`);
+      const safeResult =
+        s.result === 'Pendente' ? (s.finalGrade! >= 9.5 ? 'Aprovado' : 'Reprovado') : s.result;
+
+      batch.set(doc(db, 'students', uid, 'academicHistory', historyId), {
+        uid,
+        semesterId,
+        semesterNumber: sem.semesterNumber,
+        academicYear: sem.academicYear,
+        courseCode: s.courseCode,
+        courseName: s.courseName,
+        credits: s.credits,
+        lecturerName: s.lecturerName,
+        frequencyGrade: s.frequencyGrade ?? s.finalGrade ?? 0,
+        examGrade: s.examGrade ?? s.finalGrade ?? 0,
+        finalGrade: s.finalGrade ?? 0,
+        result: safeResult,
+        recordedAt: serverTimestamp(),
+      });
+    }
+
+    // 3. Advance current semester or complete course
+    const nextSemester = Math.min(profile.totalSemesters, sem.semesterNumber + 1);
+    const closedCountAfter = semesters.filter((x) => x.status === 'closed' || x.id === semesterId).length;
+    const courseCompleted = closedCountAfter >= profile.totalSemesters;
+
+    batch.update(doc(db, 'students', uid), {
+      currentSemester: courseCompleted ? profile.totalSemesters : Math.max(profile.currentSemester, nextSemester),
+      courseCompleted,
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      setSelectedSemesterNumber(courseCompleted ? profile.totalSemesters : nextSemester);
+      await writeAuditLog(
+        'ENCERRAMENTO_SEMESTRE',
+        `${sem.semesterNumber}º Semestre (${sem.academicYear}) encerrado com ${semSubjects.length} cadeiras gravadas no histórico permanente.`,
+        sem.semesterNumber
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `students/${uid}/semesters/${semesterId}`);
+    }
+  };
+
+  const importGradesFromDeclaration: AcademicContextValue['importGradesFromDeclaration'] = async ({
+    proofMeta,
+    detectedAcademicYear,
+    entries,
+  }) => {
+    if (!user || !profile) throw new Error('Sessão não iniciada.');
+    if (entries.length === 0) {
+      throw new Error('Nenhuma disciplina seleccionada para alocação.');
+    }
+
+    const uid = user.uid;
+    const nowIso = new Date().toISOString();
+    const semMap = new Map(semesters.map((s) => [s.id, s]));
+    const subjByCourseId = new Map(subjects.map((s) => [s.curriculumCourseId, s]));
+
+    // Group entries by target semesterNumber so each semester + its subjects stay in the same atomic WriteBatch
+    const entriesBySemester = new Map<number, typeof entries>();
+    for (const entry of entries) {
+      const semNum = entry.curriculumCourse.semesterNumber;
+      const list = entriesBySemester.get(semNum) || [];
+      list.push(entry);
+      entriesBySemester.set(semNum, list);
+    }
+
+    let updatedCount = 0;
+    let skippedClosedCount = 0;
+    let semestersActivated = 0;
+    const touchedSemesters: number[] = [];
+
+    let batch = writeBatch(db);
+    let opsInBatch = 0;
+
+    const commitIfNeeded = async () => {
+      if (opsInBatch > 0) {
+        await batch.commit();
+        batch = writeBatch(db);
+        opsInBatch = 0;
+      }
+    };
+
+    try {
+      for (const [semNum, semEntries] of Array.from(entriesBySemester.entries()).sort((a, b) => a[0] - b[0])) {
+        if (opsInBatch + semEntries.length + 1 > 400) {
+          await commitIfNeeded();
+        }
+
+        const semId = `sem_${semNum}`;
+        const existingSem = semMap.get(semId);
+
+        if (existingSem?.status === 'closed') {
+          skippedClosedCount += semEntries.length;
+          continue;
+        }
+
+        const yearOffset = Math.floor((semNum - 1) / 2);
+        const fallbackYear = String(profile.admissionYear + yearOffset);
+        const entryYear = semEntries.find((e) => e.academicYear && /^\d{4}/.test(e.academicYear.trim()))?.academicYear;
+        const detectedYearValid =
+          detectedAcademicYear && /^\d{4}/.test(detectedAcademicYear.trim())
+            ? detectedAcademicYear.trim()
+            : '';
+        const resolvedYear = (
+          entryYear ||
+          detectedYearValid ||
+          existingSem?.academicYear ||
+          fallbackYear
+        )
+          .trim()
+          .slice(0, 20);
+
+        if (!existingSem) {
+          const isFirstHalf = semNum % 2 === 1;
+          const baseYear = /^\d{4}/.test(resolvedYear) ? resolvedYear.slice(0, 4) : fallbackYear;
+          batch.set(doc(db, 'students', uid, 'semesters', semId), {
+            uid,
+            semesterNumber: semNum,
+            academicYear: resolvedYear,
+            startDate: isFirstHalf ? `${baseYear}-02-01` : `${baseYear}-08-01`,
+            endDate: isFirstHalf ? `${baseYear}-06-30` : `${baseYear}-12-31`,
+            status: 'validated',
+            rejectionReason: '',
+            enrollmentProof: null,
+            paymentProof: null,
+            officialImportProof: proofMeta,
+            examsGenerated: false,
+            validatedAt: nowIso,
+            closedAt: '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          semestersActivated += 1;
+          opsInBatch += 1;
+        } else {
+          if (existingSem.status !== 'validated') {
+            semestersActivated += 1;
+          }
+          batch.update(doc(db, 'students', uid, 'semesters', semId), {
+            academicYear: resolvedYear,
+            status: 'validated',
+            rejectionReason: '',
+            officialImportProof: proofMeta,
+            validatedAt: existingSem.validatedAt || nowIso,
+            examsGenerated: existingSem.examsGenerated,
+            updatedAt: serverTimestamp(),
+          });
+          opsInBatch += 1;
+        }
+
+        touchedSemesters.push(semNum);
+        const importedCourseIds = new Set<string>();
+
+        for (const entry of semEntries) {
+          const c = entry.curriculumCourse;
+          importedCourseIds.add(c.id);
+          const existingSubj =
+            subjByCourseId.get(c.id) ||
+            subjects.find(
+              (s) =>
+                s.semesterNumber === semNum &&
+                (s.courseCode.toUpperCase() === c.code.toUpperCase() ||
+                  s.courseName.toLowerCase() === c.name.toLowerCase())
+            );
+
+          if (existingSubj) {
+            if (existingSubj.isLocked) {
+              skippedClosedCount += 1;
+              continue;
+            }
+            batch.update(doc(db, 'students', uid, 'semesterSubjects', existingSubj.id), {
+              frequencyGrade: entry.frequencyGrade,
+              normalExamGrade: entry.normalExamGrade,
+              recurrenceExamGrade: entry.recurrenceExamGrade,
+              examGrade: entry.examGrade,
+              finalGrade: entry.finalGrade,
+              result: entry.result,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const subjId = sanitizeId(`sub_${semNum}_${c.id}`);
+            batch.set(doc(db, 'students', uid, 'semesterSubjects', subjId), {
+              uid,
+              semesterId: semId,
+              semesterNumber: semNum,
+              curriculumCourseId: c.id,
+              courseCode: c.code,
+              courseName: c.name,
+              credits: c.credits,
+              workloadHours: c.workloadHours,
+              courseType: c.courseType,
+              lecturerName: '',
+              lecturerCategory: '',
+              lecturerContact: '',
+              test1: null,
+              test2: null,
+              assignment: null,
+              seminar: null,
+              practice: null,
+              frequencyGrade: entry.frequencyGrade,
+              normalExamDate: '',
+              normalExamTime: '',
+              normalExamRoom: '',
+              normalExamGrade: entry.normalExamGrade,
+              recurrenceExamDate: '',
+              recurrenceExamTime: '',
+              recurrenceExamRoom: '',
+              recurrenceExamGrade: entry.recurrenceExamGrade,
+              examGrade: entry.examGrade,
+              finalGrade: entry.finalGrade,
+              result: entry.result,
+              isLocked: false,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          updatedCount += 1;
+          opsInBatch += 1;
+        }
+
+        // Also ensure remaining curriculum courses for this enrolled semester exist so Caderneta/Docentes/Exames stay complete
+        const siblingCourses = curriculum.filter(
+          (c) => c.semesterNumber === semNum && !importedCourseIds.has(c.id)
+        );
+        for (const c of siblingCourses) {
+          const alreadyExists =
+            subjByCourseId.has(c.id) ||
+            subjects.some(
+              (s) =>
+                s.semesterNumber === semNum &&
+                (s.courseCode.toUpperCase() === c.code.toUpperCase() ||
+                  s.courseName.toLowerCase() === c.name.toLowerCase())
+            );
+          if (alreadyExists) continue;
+          if (opsInBatch + 1 > 400) {
+            await commitIfNeeded();
+          }
+          const subjId = sanitizeId(`sub_${semNum}_${c.id}`);
+          batch.set(doc(db, 'students', uid, 'semesterSubjects', subjId), {
+            uid,
+            semesterId: semId,
+            semesterNumber: semNum,
+            curriculumCourseId: c.id,
+            courseCode: c.code,
+            courseName: c.name,
+            credits: c.credits,
+            workloadHours: c.workloadHours,
+            courseType: c.courseType,
+            lecturerName: '',
+            lecturerCategory: '',
+            lecturerContact: '',
+            test1: null,
+            test2: null,
+            assignment: null,
+            seminar: null,
+            practice: null,
+            frequencyGrade: null,
+            normalExamDate: '',
+            normalExamTime: '',
+            normalExamRoom: '',
+            normalExamGrade: null,
+            recurrenceExamDate: '',
+            recurrenceExamTime: '',
+            recurrenceExamRoom: '',
+            recurrenceExamGrade: null,
+            examGrade: null,
+            finalGrade: null,
+            result: 'Pendente',
+            isLocked: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          opsInBatch += 1;
+        }
+      }
+
+      if (touchedSemesters.length > 0) {
+        const maxTouched = Math.max(...touchedSemesters);
+        if (maxTouched > (profile.currentSemester || 1)) {
+          if (opsInBatch + 1 > 400) {
+            await commitIfNeeded();
+          }
+          batch.update(doc(db, 'students', uid), {
+            currentSemester: Math.min(profile.totalSemesters, maxTouched),
+            updatedAt: serverTimestamp(),
+          });
+          opsInBatch += 1;
+        }
+      }
+
+      await commitIfNeeded();
+
+      if (touchedSemesters.length > 0) {
+        const focusSem = Math.max(...touchedSemesters);
+        setSelectedSemesterNumber(focusSem);
+      }
+
+      await writeAuditLog(
+        'IMPORTACAO_DECLARACAO_NOTAS',
+        `Declaração "${proofMeta.fileName}" alocada: ${updatedCount} cadeiras actualizadas em ${touchedSemesters.length} semestre(s) activado(s).`,
+        touchedSemesters[touchedSemesters.length - 1] || selectedSemesterNumber
+      );
+
+      return { updatedCount, skippedClosedCount, semestersActivated, touchedSemesters };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `students/${uid}/semesterSubjects`);
+    }
+  };
+
+  const importExamCalendar: AcademicContextValue['importExamCalendar'] = async ({
+    proofMeta,
+    detectedAcademicYear,
+    entries,
+  }) => {
+    if (!user || !profile) throw new Error('Sessão não iniciada.');
+    if (entries.length === 0) {
+      throw new Error('Nenhuma linha de exame seleccionada para importação.');
+    }
+
+    const uid = user.uid;
+    const nowIso = new Date().toISOString();
+    const semMap = new Map(semesters.map((s) => [s.id, s]));
+    const subjByCourseId = new Map(subjects.map((s) => [s.curriculumCourseId, s]));
+
+    // Aggregate multiple exam rows (e.g., normal + recurrence) per curriculumCourse.id
+    interface MergedCalendarCourse {
+      curriculumCourse: CurriculumCourse;
+      normalExamDate?: string;
+      normalExamTime?: string;
+      normalExamRoom?: string;
+      recurrenceExamDate?: string;
+      recurrenceExamTime?: string;
+      recurrenceExamRoom?: string;
+      lecturerName?: string;
+      lecturerCategory?: string;
+      lecturerContact?: string;
+    }
+
+    const mergedByCourse = new Map<string, MergedCalendarCourse>();
+    for (const entry of entries) {
+      const c = entry.curriculumCourse;
+      const prev: MergedCalendarCourse = mergedByCourse.get(c.id) || { curriculumCourse: c };
+      if (entry.examType === 'normal') {
+        if (entry.examDate) prev.normalExamDate = entry.examDate.slice(0, 10);
+        if (entry.examTime) prev.normalExamTime = entry.examTime.trim().slice(0, 25);
+        if (entry.examRoom) prev.normalExamRoom = entry.examRoom.trim().slice(0, 40);
+      } else {
+        if (entry.examDate) prev.recurrenceExamDate = entry.examDate.slice(0, 10);
+        if (entry.examTime) prev.recurrenceExamTime = entry.examTime.trim().slice(0, 25);
+        if (entry.examRoom) prev.recurrenceExamRoom = entry.examRoom.trim().slice(0, 40);
+      }
+      if (entry.lecturerName.trim()) {
+        prev.lecturerName = entry.lecturerName.trim().slice(0, 140);
+      }
+      if (entry.lecturerCategory.trim()) {
+        prev.lecturerCategory = entry.lecturerCategory.trim().slice(0, 80);
+      }
+      if (entry.lecturerContact.trim()) {
+        prev.lecturerContact = entry.lecturerContact.trim().slice(0, 120);
+      }
+      mergedByCourse.set(c.id, prev);
+    }
+
+    const bySemester = new Map<number, MergedCalendarCourse[]>();
+    for (const item of mergedByCourse.values()) {
+      const semNum = item.curriculumCourse.semesterNumber;
+      const list = bySemester.get(semNum) || [];
+      list.push(item);
+      bySemester.set(semNum, list);
+    }
+
+    let updatedCount = 0;
+    let skippedClosedCount = 0;
+    let lecturersUpdated = 0;
+    const touchedSemesters: number[] = [];
+
+    let batch = writeBatch(db);
+    let opsInBatch = 0;
+
+    const commitIfNeeded = async () => {
+      if (opsInBatch > 0) {
+        await batch.commit();
+        batch = writeBatch(db);
+        opsInBatch = 0;
+      }
+    };
+
+    try {
+      for (const [semNum, semCourses] of Array.from(bySemester.entries()).sort((a, b) => a[0] - b[0])) {
+        if (opsInBatch + semCourses.length + 1 > 400) {
+          await commitIfNeeded();
+        }
+
+        const semId = `sem_${semNum}`;
+        const existingSem = semMap.get(semId);
+
+        if (existingSem?.status === 'closed') {
+          skippedClosedCount += semCourses.length;
+          continue;
+        }
+
+        const yearOffset = Math.floor((semNum - 1) / 2);
+        const fallbackYear = String(profile.admissionYear + yearOffset);
+        const resolvedYear = (
+          existingSem?.academicYear ||
+          (detectedAcademicYear && /^\d{4}/.test(detectedAcademicYear.trim()) ? detectedAcademicYear : '') ||
+          fallbackYear
+        )
+          .trim()
+          .slice(0, 20);
+
+        if (!existingSem) {
+          const isFirstHalf = semNum % 2 === 1;
+          const baseYear = /^\d{4}/.test(resolvedYear) ? resolvedYear.slice(0, 4) : fallbackYear;
+          batch.set(doc(db, 'students', uid, 'semesters', semId), {
+            uid,
+            semesterNumber: semNum,
+            academicYear: resolvedYear,
+            startDate: isFirstHalf ? `${baseYear}-02-01` : `${baseYear}-08-01`,
+            endDate: isFirstHalf ? `${baseYear}-06-30` : `${baseYear}-12-31`,
+            status: 'validated',
+            rejectionReason: '',
+            enrollmentProof: null,
+            paymentProof: null,
+            officialImportProof: proofMeta,
+            examsGenerated: true,
+            validatedAt: nowIso,
+            closedAt: '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          opsInBatch += 1;
+        } else {
+          batch.update(doc(db, 'students', uid, 'semesters', semId), {
+            academicYear: resolvedYear,
+            status: 'validated',
+            rejectionReason: '',
+            officialImportProof: proofMeta,
+            validatedAt: existingSem.validatedAt || nowIso,
+            examsGenerated: true,
+            updatedAt: serverTimestamp(),
+          });
+          opsInBatch += 1;
+        }
+
+        touchedSemesters.push(semNum);
+
+        for (const item of semCourses) {
+          const c = item.curriculumCourse;
+          const existingSubj =
+            subjByCourseId.get(c.id) ||
+            subjects.find(
+              (s) =>
+                s.semesterNumber === semNum &&
+                (s.courseCode.toUpperCase() === c.code.toUpperCase() ||
+                  s.courseName.toLowerCase() === c.name.toLowerCase())
+            );
+
+          if (existingSubj) {
+            if (existingSubj.isLocked) {
+              skippedClosedCount += 1;
+              continue;
+            }
+            const nextLecturerName = item.lecturerName || existingSubj.lecturerName;
+            if (item.lecturerName) lecturersUpdated += 1;
+            batch.update(doc(db, 'students', uid, 'semesterSubjects', existingSubj.id), {
+              lecturerName: nextLecturerName,
+              lecturerCategory: item.lecturerCategory || existingSubj.lecturerCategory,
+              lecturerContact: item.lecturerContact || existingSubj.lecturerContact,
+              normalExamDate: item.normalExamDate || existingSubj.normalExamDate,
+              normalExamTime: item.normalExamTime || existingSubj.normalExamTime,
+              normalExamRoom: item.normalExamRoom || existingSubj.normalExamRoom,
+              recurrenceExamDate: item.recurrenceExamDate || existingSubj.recurrenceExamDate,
+              recurrenceExamTime: item.recurrenceExamTime || existingSubj.recurrenceExamTime,
+              recurrenceExamRoom: item.recurrenceExamRoom || existingSubj.recurrenceExamRoom,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const subjId = sanitizeId(`sub_${semNum}_${c.id}`);
+            if (item.lecturerName) lecturersUpdated += 1;
+            batch.set(doc(db, 'students', uid, 'semesterSubjects', subjId), {
+              uid,
+              semesterId: semId,
+              semesterNumber: semNum,
+              curriculumCourseId: c.id,
+              courseCode: c.code,
+              courseName: c.name,
+              credits: c.credits,
+              workloadHours: c.workloadHours,
+              courseType: c.courseType,
+              lecturerName: item.lecturerName || '',
+              lecturerCategory: item.lecturerCategory || '',
+              lecturerContact: item.lecturerContact || '',
+              test1: null,
+              test2: null,
+              assignment: null,
+              seminar: null,
+              practice: null,
+              frequencyGrade: null,
+              normalExamDate: item.normalExamDate || '',
+              normalExamTime: item.normalExamTime || '',
+              normalExamRoom: item.normalExamRoom || '',
+              normalExamGrade: null,
+              recurrenceExamDate: item.recurrenceExamDate || '',
+              recurrenceExamTime: item.recurrenceExamTime || '',
+              recurrenceExamRoom: item.recurrenceExamRoom || '',
+              recurrenceExamGrade: null,
+              examGrade: null,
+              finalGrade: null,
+              result: 'Pendente',
+              isLocked: false,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          updatedCount += 1;
+          opsInBatch += 1;
+        }
+      }
+
+      await commitIfNeeded();
+      await writeAuditLog(
+        'IMPORTACAO_CALENDARIO_EXAMES',
+        `Calendário "${proofMeta.fileName}" importado: ${updatedCount} cadeiras actualizadas e ${lecturersUpdated} docente(s) afixados.`,
+        touchedSemesters[0] || selectedSemesterNumber
+      );
+
+      return { updatedCount, skippedClosedCount, lecturersUpdated };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `students/${uid}/semesterSubjects`);
+    }
+  };
+
+  const indicators = useMemo(
+    () => calculateAcademicIndicators(curriculum, subjects, history),
+    [curriculum, subjects, history]
+  );
+
+  const currentSemesterRecord = useMemo(
+    () => semesters.find((s) => s.semesterNumber === selectedSemesterNumber) || null,
+    [semesters, selectedSemesterNumber]
+  );
+
+  const currentSubjects = useMemo(
+    () => subjects.filter((s) => s.semesterNumber === selectedSemesterNumber),
+    [subjects, selectedSemesterNumber]
+  );
+
+  const alerts = useMemo(
+    () =>
+      buildAcademicAlerts({
+        profile,
+        currentSemester: currentSemesterRecord,
+        currentSubjects,
+        allSubjects: subjects,
+        history,
+      }),
+    [profile, currentSemesterRecord, currentSubjects, subjects, history]
+  );
+
+  const value: AcademicContextValue = {
+    authReady,
+    user,
+    loadingData,
+    profile,
+    curriculum,
+    semesters,
+    subjects,
+    history,
+    auditLogs,
+    uploadedDocuments,
+    universities,
+    indicators,
+    alerts,
+    selectedSemesterNumber,
+    setSelectedSemesterNumber,
+    studentActiveMenu,
+    setStudentActiveMenu,
+    newEnrollmentRequestId,
+    requestNewEnrollment,
+    isCredentialsConfirmed,
+    setIsCredentialsConfirmed,
+    isRegisteringProfile,
+    setIsRegisteringProfile,
+    authError,
+    clearAuthError,
+    confirmCredentials,
+    loginWithStudentCredentials,
+    signInWithGoogle,
+    logout,
+    createUniversity,
+    updateUniversityLogo,
+    createFaculty,
+    createCourse,
+    registerStudentProfile,
+    updateStudentProfile,
+    addCurriculumCourse,
+    loadCurriculumTemplate,
+    removeCurriculumCourse,
+    generateSemestersFromCurriculum,
+    submitSemesterEnrollment,
+    saveSemesterEnrollmentSlip,
+    validateSemester,
+    rejectSemester,
+    updateSubjectLecturer,
+    updateSubjectExamSchedule,
+    regenerateSemesterExams,
+    generateAllExamsSchedule,
+    updateSubjectAssessments,
+    closeSemester,
+    importGradesFromDeclaration,
+    importExamCalendar,
+    recordUploadedDocument,
+    currentRole,
+    setCurrentRole,
+    switchRole,
+    directorProfile,
+    updateDirectorProfile,
+    registeredDirectors,
+    registerDirectorByAdmin,
+    deleteDirectorByAdmin,
+    courseManagement,
+    updateCourseManagement,
+    lecturers,
+    addLecturer,
+    updateLecturer,
+    deleteLecturer,
+    subjectAssignments,
+    assignLecturerToSubject,
+    loginAsDirector,
+    logoutDirector,
+    isDirectorAuthenticated,
+    getLevelPerformanceReport,
+  };
+
+  return <AcademicContext.Provider value={value}>{children}</AcademicContext.Provider>;
+}
+
+export function useAcademic() {
+  const ctx = useContext(AcademicContext);
+  if (!ctx) throw new Error('useAcademic deve ser utilizado dentro de AcademicProvider.');
+  return ctx;
+}

@@ -1,0 +1,209 @@
+/**
+ * Student Credentials and Authentication Helper
+ * Supports SHA-256 password hashing via standard Web Crypto API
+ * and device-level student credentials cache.
+ */
+
+export interface StudentCredentialRecord {
+  studentNumber: string;
+  passwordHash: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+  uid: string;
+  courseName: string;
+  universityAcronym: string;
+  lastLoginAt: string;
+}
+
+const REGISTRY_STORAGE_KEY = 'academic_students_registry_v1';
+const SESSION_CONFIRMED_KEY = 'academic_session_confirmed_v1';
+const LAST_STUDENT_CODE_KEY = 'academic_last_student_code_v1';
+
+/**
+ * Generates a SHA-256 hash from a student code and raw password.
+ */
+export async function hashPassword(studentNumber: string, password: string): Promise<string> {
+  const normalizedCode = studentNumber.trim().toUpperCase();
+  const rawInput = `${normalizedCode}:${password}`;
+  const encoded = new TextEncoder().encode(rawInput);
+  const buffer = await crypto.subtle.digest('SHA-256', encoded);
+  const bytes = Array.from(new Uint8Array(buffer));
+  return bytes.map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Compares a plain password against the stored hash.
+ */
+export async function verifyPassword(
+  studentNumber: string,
+  plainPassword: string,
+  expectedHash: string
+): Promise<boolean> {
+  if (!plainPassword || !expectedHash) return false;
+  const computed = await hashPassword(studentNumber, plainPassword);
+  return computed === expectedHash;
+}
+
+/**
+ * Saves a student credential record in local storage.
+ */
+export function saveStudentCredential(record: StudentCredentialRecord): void {
+  try {
+    const registry = listRegisteredStudents();
+    const normalized = record.studentNumber.trim().toUpperCase();
+    const updated = [
+      ...registry.filter((r) => r.studentNumber.trim().toUpperCase() !== normalized),
+      { ...record, studentNumber: normalized, lastLoginAt: new Date().toISOString() },
+    ];
+    localStorage.setItem(REGISTRY_STORAGE_KEY, JSON.stringify(updated));
+    setLastUsedStudentNumber(normalized);
+  } catch (e) {
+    console.warn('Unable to persist student credentials to localStorage:', e);
+  }
+}
+
+/**
+ * Retrieves a student credential record by student code.
+ */
+export function getStudentCredential(studentNumber: string): StudentCredentialRecord | null {
+  try {
+    const registry = listRegisteredStudents();
+    const normalized = studentNumber.trim().toUpperCase();
+    return registry.find((r) => r.studentNumber.trim().toUpperCase() === normalized) || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finds a student credential record by Email, Phone number, or Student Code.
+ */
+export function findStudentCredentialByIdentifier(
+  identifier: string
+): StudentCredentialRecord | null {
+  const norm = identifier.trim().toLowerCase();
+  if (!norm) return null;
+  const digitsOnly = norm.replace(/\D/g, '');
+  const registry = listRegisteredStudents();
+
+  return (
+    registry.find((r) => {
+      const rNum = (r.studentNumber || '').trim().toLowerCase();
+      const rEmail = (r.email || '').trim().toLowerCase();
+      const rPhoneDigits = (r.phone || '').replace(/\D/g, '');
+
+      if (rNum === norm) return true;
+      if (rEmail && rEmail === norm) return true;
+      if (
+        digitsOnly.length >= 6 &&
+        rPhoneDigits &&
+        (rPhoneDigits.includes(digitsOnly) || digitsOnly.includes(rPhoneDigits))
+      ) {
+        return true;
+      }
+      return false;
+    }) || null
+  );
+}
+
+/**
+ * Lists all registered students on this device.
+ */
+export function listRegisteredStudents(): StudentCredentialRecord[] {
+  try {
+    const raw = localStorage.getItem(REGISTRY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Removes a student credential from this device.
+ */
+export function removeStudentCredential(studentNumber: string): void {
+  try {
+    const registry = listRegisteredStudents();
+    const normalized = studentNumber.trim().toUpperCase();
+    const filtered = registry.filter((r) => r.studentNumber.trim().toUpperCase() !== normalized);
+    localStorage.setItem(REGISTRY_STORAGE_KEY, JSON.stringify(filtered));
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Tracks if credentials have been verified for the current active tab session.
+ */
+export function setActiveSessionConfirmed(confirmed: boolean): void {
+  try {
+    if (confirmed) {
+      sessionStorage.setItem(SESSION_CONFIRMED_KEY, 'true');
+    } else {
+      sessionStorage.removeItem(SESSION_CONFIRMED_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function isActiveSessionConfirmed(): boolean {
+  try {
+    return sessionStorage.getItem(SESSION_CONFIRMED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function getLastUsedStudentNumber(): string | null {
+  try {
+    return localStorage.getItem(LAST_STUDENT_CODE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setLastUsedStudentNumber(code: string): void {
+  try {
+    localStorage.setItem(LAST_STUDENT_CODE_KEY, code.trim().toUpperCase());
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Translates Firebase Auth technical error codes into clear, user-friendly Portuguese messages.
+ */
+export function formatAuthError(err: unknown): string {
+  if (!err) return 'Ocorreu um erro na autenticação.';
+  const code = (err as { code?: string })?.code || '';
+  const message = (err as Error)?.message || String(err);
+
+  if (code === 'auth/popup-closed-by-user' || message.includes('popup-closed-by-user')) {
+    return 'A janela de autenticação Google foi fechada antes de concluir o processo. Clique novamente no botão abaixo para autorizar o acesso.';
+  }
+  if (code === 'auth/popup-blocked' || message.includes('popup-blocked')) {
+    return 'O seu navegador bloqueou a janela pop-up do Google. Por favor, autorize janelas pop-up para este site e tente novamente.';
+  }
+  if (code === 'auth/cancelled-popup-request' || message.includes('cancelled-popup-request')) {
+    return 'O pedido de autenticação foi reiniciado. Por favor, tente novamente.';
+  }
+  if (code === 'auth/network-request-failed' || message.includes('network-request-failed')) {
+    return 'Falha de comunicação com o servidor de autenticação. Verifique a ligação à internet.';
+  }
+  if (code === 'auth/unauthorized-domain' || message.includes('unauthorized-domain')) {
+    return 'O domínio da aplicação não está autorizado para autenticação Google. Contacte a administração.';
+  }
+  if (code === 'auth/user-disabled' || message.includes('user-disabled')) {
+    return 'Esta conta de utilizador encontra-se desactivada. Contacte a secretaria académica.';
+  }
+
+  // Strip generic "Firebase: Error (auth/...)" wrapper if present
+  return message
+    .replace(/^Firebase:\s*Error\s*\(auth\/(.*?)\)\.?$/i, 'Erro de autenticação ($1). Tente novamente.')
+    .replace(/^Firebase:\s*Error\s*\((.*?)\)\.?$/i, '$1');
+}
+
