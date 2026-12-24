@@ -583,7 +583,7 @@ export function StudentOnboarding() {
         <div className="max-w-5xl mx-auto px-6 py-4 flex items-center justify-between gap-8">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
             <GraduationCap className="w-5 h-5 text-blue-900" />
-            <span className="text-lg font-semibold text-slate-900">Percurso Académico</span>
+            <span className="text-lg font-semibold text-slate-900">SIGPA · Percurso Académico</span>
           </div>
           <div className="flex items-center gap-4">
             <span className="text-xs text-slate-500 hidden sm:inline">{user?.email}</span>

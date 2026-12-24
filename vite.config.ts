@@ -22,8 +22,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Sistema de Gestão e Acompanhamento da Evolução Académica',
-          short_name: 'SGAEA',
+          name: 'Sistema Inteligente de Gestão do Percurso Académico',
+          short_name: 'SIGPA',
           description:
             'Plataforma multi-institucional para estudantes e diretores de curso gerirem planos curriculares, inscrições, exames, notas e evolução académica.',
           lang: 'pt',

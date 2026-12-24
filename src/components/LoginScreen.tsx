@@ -136,8 +136,8 @@ export function LoginScreen() {
         <div className="relative bg-[#fbfbfb] border border-[#d0d0d0] shadow-md flex flex-col">
           <div className="px-7 sm:px-10 pt-8 pb-7 flex flex-col items-center">
             {/* Título principal */}
-            <h1 className="text-[20px] sm:text-[22px] font-bold text-[#4a5568] tracking-tight text-center leading-snug max-w-[340px]">
-              Sistema de Gestão e Acompanhamento da Evolução Académica
+            <h1 className="text-[20px] sm:text-[22px] font-bold text-[#4a5568] tracking-tight text-center leading-snug max-w-[360px]">
+              Sistema Inteligente de Gestão do Percurso Académico
             </h1>
 
             {/* Identificador neutro do sistema (sem logotipo de universidade específica) */}
@@ -256,7 +256,7 @@ export function LoginScreen() {
               title="Administração do Sistema — Registo de Diretores de Curso"
               className="mt-0.5 text-[12px] text-[#666666] hover:text-[#0b4b75] cursor-pointer"
             >
-              © <span className="font-bold">SGAEA</span>
+              © <span className="font-bold">SIGPA</span>
             </button>
           </div>
         </div>

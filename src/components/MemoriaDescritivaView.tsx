@@ -162,7 +162,7 @@ export function MemoriaDescritivaView() {
         directorProfile.department ||
         'Departamento de Informática e Tecnologias de Informação',
       title:
-        'Sistema de Gestão e Acompanhamento da Evolução Académica: Modelo Multi-Institucional para o Ensino Superior em Moçambique',
+        'Sistema Inteligente de Gestão do Percurso Académico (SIGPA): Modelo Multi-Institucional para o Ensino Superior em Moçambique',
       scientificArea:
         'Ciências Exactas e Engenharia · Engenharia de Software e Sistemas de Informação Educacionais',
       principalInvestigator:
@@ -263,7 +263,7 @@ export function MemoriaDescritivaView() {
   const show = (key: SectionFilter) =>
     activeFilter === 'all' || activeFilter === key;
 
-  const runningTitle = 'SGAEA — Memória Descritiva do Projecto de Pesquisa Científica';
+  const runningTitle = 'SIGPA — Memória Descritiva do Projecto de Pesquisa Científica';
   const footerText = `${meta.principalInvestigator} · ${meta.courseName} · ${meta.institutionName} · ${meta.year}`;
 
   const tocEntries: Array<{ label: string; page: number; indent?: boolean; bold?: boolean }> = [
@@ -626,7 +626,7 @@ export function MemoriaDescritivaView() {
               No quotidiano das Instituições de Ensino Superior (IES) moçambicanas, acompanhar o percurso académico torna-se difícil quando fichas de inscrição, declarações de notas e horários se encontram dispersos ou temporariamente inacessíveis por pendências administrativas. Consequentemente, muitos estudantes só descobrem na recta final do curso a ausência de classificações lançadas ou cadeiras em atraso por regularizar.
             </p>
             <p>
-              Para responder a este desafio, desenvolveu-se o <em>Sistema de Gestão e Acompanhamento da Evolução Académica (SGAEA)</em>. A entrada unificada separa automaticamente o acesso do estudante (código ou conta Google com recuperação multifactor) do docente ou director de curso (NUIT de 9 dígitos). O motor calcula médias ponderadas (40% frequência e 60% exame; 100% exame em cadeiras em atraso), emite alertas preventivos automáticos, disponibiliza o Chat do Curso por disciplina e gera horários sem conflitos nos regimes Laboral, Pós-laboral e EAD, marcando a recorrência exactamente 15 dias após o exame normal.
+              Para responder a este desafio, desenvolveu-se o <em>Sistema Inteligente de Gestão do Percurso Académico (SIGPA)</em>. A entrada unificada separa automaticamente o acesso do estudante (código ou conta Google com recuperação multifactor) do docente ou director de curso (NUIT de 9 dígitos). O motor calcula médias ponderadas (40% frequência e 60% exame; 100% exame em cadeiras em atraso), emite alertas preventivos automáticos, disponibiliza o Chat do Curso por disciplina e gera horários sem conflitos nos regimes Laboral, Pós-laboral e EAD, marcando a recorrência exactamente 15 dias após o exame normal.
             </p>
             <p>
               Metodologicamente, seguiu-se o <em>Design Science Research</em> com codificação das regras RG01–RG16 em React, TypeScript, Express e Firebase Firestore, leitura documental assistida no servidor com fallback multi-modelo e revisão humana, abrangendo {iesStats.canonical} IES canónicas ({iesStats.units} unidades em {iesStats.provinces} províncias) e empacotamento PWA offline.
@@ -651,7 +651,7 @@ export function MemoriaDescritivaView() {
               In daily academic administration across higher education institutions (HEIs) in Mozambique, tracking student progression becomes fragile when enrolment slips, grade transcripts, and timetables remain scattered or temporarily restricted due to financial holds. Consequently, students frequently reach their final year before noticing unrecorded grades or unresolved backlog courses.
             </p>
             <p>
-              Addressing this gap, this project designs and implements the <em>Academic Evolution Management and Tracking System (SGAEA)</em>. A unified entry screen enforces role isolation between students (student code or Google account with multi-factor recovery) and lecturers or course directors (9-digit NUIT). The engine calculates weighted averages (40% coursework + 60% exam; 100% exam for backlog courses), raises automatic preventive alerts, supports a per-subject Course Chat, and produces conflict-free schedules across regular, backlog, distance learning (EAD) weekends, and <em>recorrência</em> exams strictly 15 days apart.
+              Addressing this gap, this project designs and implements the <em>Intelligent Academic Path Management System (SIGPA)</em>. A unified entry screen enforces role isolation between students (student code or Google account with multi-factor recovery) and lecturers or course directors (9-digit NUIT). The engine calculates weighted averages (40% coursework + 60% exam; 100% exam for backlog courses), raises automatic preventive alerts, supports a per-subject Course Chat, and produces conflict-free schedules across regular, backlog, distance learning (EAD) weekends, and <em>recorrência</em> exams strictly 15 days apart.
             </p>
             <p>
               Built using <em>Design Science Research</em> with React, TypeScript, Express, and Firebase Firestore enforcing business rules RG01–RG16, the platform incorporates server-side AI document parsing with multi-model fallback, a directory of {iesStats.canonical} canonical HEIs ({iesStats.units} units across {iesStats.provinces} provinces), and offline-ready PWA packaging.
@@ -705,7 +705,7 @@ export function MemoriaDescritivaView() {
             <ChapterHeading label="I. Elementos Pré-Textuais" title="5. Lista de Abreviaturas e Siglas" />
 
             <p className="text-[11pt] leading-[1.4] text-slate-700">
-              Relação por ordem alfabética das siglas e acrónimos técnicos e institucionais utilizados nesta Memória Descritiva e no SGAEA:
+              Relação por ordem alfabética das siglas e acrónimos técnicos e institucionais utilizados nesta Memória Descritiva e no SIGPA:
             </p>
             <table className="w-full border-collapse text-[10pt] leading-[1.32]">
               <thead>
@@ -733,8 +733,8 @@ export function MemoriaDescritivaView() {
                   ['PWA', 'Progressive Web App (Aplicação Web Progressiva instalável com suporte offline)'],
                   ['RBAC', 'Controlo de Acesso Baseado em Perfis (Estudante / Diretor / Administrador)'],
                   ['RG', 'Regra de Negócio / Regulamento Académico (matriz RG01–RG16)'],
-                  ['SGAEA', 'Sistema de Gestão e Acompanhamento da Evolução Académica'],
                   ['SGU', 'Sistema de Gestão Universitária'],
+                  ['SIGPA', 'Sistema Inteligente de Gestão do Percurso Académico'],
                   ['SMS', 'Alertas prioritários e mensagens no Chat do Curso'],
                   ['TWA', 'Trusted Web Activity (empacotamento oficial para Google Play Store)'],
                   ['UID', 'Unique Identifier (identificador único do utilizador na base de dados)'],
@@ -983,7 +983,7 @@ export function MemoriaDescritivaView() {
               <thead>
                 <tr className="bg-slate-100 border border-slate-300 text-left">
                   <th className="py-1 px-2 w-44 font-bold">Conceito</th>
-                  <th className="py-1 px-2 font-bold">Definição Operacional no SGAEA</th>
+                  <th className="py-1 px-2 font-bold">Definição Operacional no SIGPA</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 border border-slate-200">
@@ -1027,7 +1027,7 @@ export function MemoriaDescritivaView() {
 
             <SectionHeading>2.3. Fundamentação teórica</SectionHeading>
             <p>
-              Três eixos teóricos sustentam o SGAEA. Pela <strong>Teoria Geral dos Sistemas</strong> (Bertalanffy, 1968), currículo, inscrição, docência, avaliações, exames e histórico formam um todo interdependente: validar o semestre desbloqueia disciplinas e provas, enquanto o encerramento aplica bloqueio irreversível (<code>isLocked</code>) e grava registos imutáveis de auditoria.
+              Três eixos teóricos sustentam o SIGPA. Pela <strong>Teoria Geral dos Sistemas</strong> (Bertalanffy, 1968), currículo, inscrição, docência, avaliações, exames e histórico formam um todo interdependente: validar o semestre desbloqueia disciplinas e provas, enquanto o encerramento aplica bloqueio irreversível (<code>isLocked</code>) e grava registos imutáveis de auditoria.
             </p>
             <p>
               Pela <strong>Engenharia Orientada a Regras (RG01–RG16)</strong>, a média final combina 40% da frequência e 60% do exame (ou 100% em cadeiras em atraso) com arredondamento oficial inteiro (<em>half-up</em>, 12,5 → 13), e o regime EAD cumpre blocos de 2 horas aos fins-de-semana entre 08:30 e 14:30 com intervalo mínimo de 10 minutos.
@@ -1039,7 +1039,7 @@ export function MemoriaDescritivaView() {
                 <tr className="bg-slate-100 border border-slate-300 text-left">
                   <th className="py-1 px-2 font-bold w-36">Dimensão</th>
                   <th className="py-1 px-2 font-bold">Portais Tradicionais</th>
-                  <th className="py-1 px-2 font-bold text-[#163178]">Abordagem no SGAEA</th>
+                  <th className="py-1 px-2 font-bold text-[#163178]">Abordagem no SIGPA</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 border border-slate-200">
@@ -1311,7 +1311,7 @@ export function MemoriaDescritivaView() {
             </table>
 
             <p>
-              A distribuição de papéis espelha exactamente o modelo de governação implementado no SGAEA, garantindo separação clara entre utilização estudantil, coordenação pedagógica e administração institucional.
+              A distribuição de papéis espelha exactamente o modelo de governação implementado no SIGPA, garantindo separação clara entre utilização estudantil, coordenação pedagógica e administração institucional.
             </p>
           </A4Page>
         )}
@@ -1329,7 +1329,7 @@ export function MemoriaDescritivaView() {
               <thead>
                 <tr className="bg-slate-100 border border-slate-300 text-left">
                   <th className="py-1 px-2 font-bold w-40">Camada</th>
-                  <th className="py-1 px-2 font-bold">Tecnologias e Responsabilidade Real no SGAEA</th>
+                  <th className="py-1 px-2 font-bold">Tecnologias e Responsabilidade Real no SIGPA</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 border border-slate-200">
@@ -1489,7 +1489,7 @@ export function MemoriaDescritivaView() {
               <thead>
                 <tr className="bg-slate-100 border border-slate-300 text-left">
                   <th className="py-1 px-2 font-bold w-44">Problema Identificado</th>
-                  <th className="py-1 px-2 font-bold">Mecanismo Real Implementado no SGAEA</th>
+                  <th className="py-1 px-2 font-bold">Mecanismo Real Implementado no SIGPA</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 border border-slate-200">
@@ -1607,7 +1607,7 @@ export function MemoriaDescritivaView() {
 
             <SectionHeading>7.1. Conclusão e síntese de cumprimento dos objectivos</SectionHeading>
             <p>
-              Concluído o ciclo de concepção, desenvolvimento e verificação técnica, o estudo responde afirmativamente à pergunta central de investigação. O <em>SGAEA</em> demonstra que uma plataforma integrada, preventiva e acessível em dispositivos móveis mitiga os principais bloqueios no acompanhamento estudantil nas IES moçambicanas — confirmando as hipóteses <strong>H1 a H4</strong> sem substituir os processos oficiais de homologação institucional:
+              Concluído o ciclo de concepção, desenvolvimento e verificação técnica, o estudo responde afirmativamente à pergunta central de investigação. O <em>SIGPA</em> demonstra que uma plataforma integrada, preventiva e acessível em dispositivos móveis mitiga os principais bloqueios no acompanhamento estudantil nas IES moçambicanas — confirmando as hipóteses <strong>H1 a H4</strong> sem substituir os processos oficiais de homologação institucional:
             </p>
             <table className="w-full border-collapse text-[10pt] leading-[1.35]">
               <thead>
@@ -1652,7 +1652,7 @@ export function MemoriaDescritivaView() {
 
             <SectionHeading>7.3. Considerações finais</SectionHeading>
             <p>
-              A experiência obtida ao longo da concepção e validação do SGAEA confirma que a prevenção de irregularidades académicas depende tanto da clareza das regras pedagógicas quanto da acessibilidade tecnológica. Ao colocar nas mãos do estudante uma visão consolidada de notas, créditos, pendências e exames — e ao oferecer à Direção do Curso indicadores precoces de risco por disciplina — o sistema promove transparência, responsabilidade partilhada e conclusão atempada da formação superior.
+              A experiência obtida ao longo da concepção e validação do SIGPA confirma que a prevenção de irregularidades académicas depende tanto da clareza das regras pedagógicas quanto da acessibilidade tecnológica. Ao colocar nas mãos do estudante uma visão consolidada de notas, créditos, pendências e exames — e ao oferecer à Direção do Curso indicadores precoces de risco por disciplina — o sistema promove transparência, responsabilidade partilhada e conclusão atempada da formação superior.
             </p>
 
             <SectionHeading>7.4. Recomendações para adopção e trabalhos futuros</SectionHeading>
@@ -1871,7 +1871,7 @@ export function MemoriaDescritivaView() {
               title="Utilização num Sistema de Gestão Universitária (SGU)"
             />
             <p className="text-[11pt] leading-[1.4]">
-              Para incorporar esta estrutura num Sistema de Gestão Universitária (como o SGAEA), sugere-se organizar o módulo de trabalhos de final de curso nas 13 secções abaixo:
+              Para incorporar esta estrutura num Sistema de Gestão Universitária (como o SIGPA), sugere-se organizar o módulo de trabalhos de final de curso nas 13 secções abaixo:
             </p>
 
             <table className="w-full border-collapse text-[9.8pt] leading-[1.28]">
