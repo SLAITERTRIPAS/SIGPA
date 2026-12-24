@@ -13,12 +13,12 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
-          'icon.svg',
           'favicon-32x32.png',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'assets/aistudio/image_c8e2a82d.png',
         ],
         manifest: {
           id: '/',
@@ -28,11 +28,12 @@ export default defineConfig(() => {
             'Plataforma multi-institucional para estudantes e diretores de curso gerirem planos curriculares, inscrições, exames, notas e evolução académica.',
           lang: 'pt',
           theme_color: '#163178',
-          background_color: '#f8fafc',
+          background_color: '#ffffff',
           display: 'standalone',
           orientation: 'any',
           start_url: '/',
           scope: '/',
+          prefer_related_applications: false,
           categories: ['education', 'productivity'],
           icons: [
             {
@@ -56,6 +57,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/**'],
@@ -92,7 +95,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: false,
+          enabled: true,
           type: 'module',
         },
       }),

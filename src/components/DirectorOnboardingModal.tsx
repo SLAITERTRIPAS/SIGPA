@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useAcademic } from '../context/AcademicContext';
 import { CourseDirectorProfile } from '../types/academic';
+import { SYSTEM_ADMIN_PROFILE } from '../data/defaultDirectorData';
 
 export function DirectorOnboardingModal({
   isOpen,
@@ -137,6 +138,34 @@ export function DirectorOnboardingModal({
             </div>
           )}
 
+          {/* Credenciais do Administrador do Sistema */}
+          <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <p className="font-bold uppercase tracking-wider text-amber-900">
+                  Dados do Administrador do Sistema
+                </p>
+                <p className="text-[11px] text-amber-800 mt-0.5">
+                  Utilize o NUIT ou E-mail e a Senha abaixo na capa inicial para abrir este painel de gestão.
+                </p>
+              </div>
+              <span className="inline-flex items-center px-2.5 py-1 bg-amber-200/70 text-amber-950 rounded-lg font-bold text-[11px] self-start">
+                {SYSTEM_ADMIN_PROFILE.fullName}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-xs">
+              <div className="px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg">
+                NUIT: <strong>{SYSTEM_ADMIN_PROFILE.nuit}</strong>
+              </div>
+              <div className="px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg">
+                Senha: <strong>{SYSTEM_ADMIN_PROFILE.password}</strong>
+              </div>
+              <div className="px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg truncate">
+                E-mail: <strong>{SYSTEM_ADMIN_PROFILE.email}</strong>
+              </div>
+            </div>
+          </div>
+
           {/* Lista de Diretores Registados */}
           <div className="space-y-2.5">
             <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
@@ -148,6 +177,7 @@ export function DirectorOnboardingModal({
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                     <th className="py-2.5 px-3">NUIT (Login)</th>
+                    <th className="py-2.5 px-3">Senha</th>
                     <th className="py-2.5 px-3">Nome / Título</th>
                     <th className="py-2.5 px-3">Curso</th>
                     <th className="py-2.5 px-3">E-mail</th>
@@ -159,6 +189,9 @@ export function DirectorOnboardingModal({
                     <tr key={dir.id} className="hover:bg-slate-50">
                       <td className="py-2.5 px-3 font-mono font-bold text-blue-900 whitespace-nowrap">
                         {dir.nuit || '—'}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                        {dir.password || 'admin'}
                       </td>
                       <td className="py-2.5 px-3">
                         <p className="font-semibold text-slate-900">{dir.fullName}</p>

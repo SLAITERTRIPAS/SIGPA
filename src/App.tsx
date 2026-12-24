@@ -4,7 +4,11 @@ import { LoginScreen } from './components/LoginScreen';
 import { StudentOnboarding } from './components/StudentOnboarding';
 import { WorkspaceShell } from './components/WorkspaceShell';
 import { DirectorWorkspaceShell } from './components/DirectorWorkspaceShell';
+import { AdminWorkspaceShell } from './components/AdminWorkspaceShell';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { MandatoryInstallGate } from './components/MandatoryInstallGate';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { usePWAInstall } from './hooks/usePWAInstall';
 
 function AcademicRouter() {
   const {
@@ -16,6 +20,7 @@ function AcademicRouter() {
     isRegisteringProfile,
     currentRole,
     isDirectorAuthenticated,
+    isAdminAuthenticated,
   } = useAcademic();
 
   if (!authReady || (user && loadingData)) {
@@ -28,6 +33,11 @@ function AcademicRouter() {
         </div>
       </div>
     );
+  }
+
+  // 0. Área do Administrador do Sistema
+  if (isAdminAuthenticated) {
+    return <AdminWorkspaceShell />;
   }
 
   // 1. Área Totalmente Separada: Direção do Curso
@@ -52,12 +62,49 @@ function AcademicRouter() {
 }
 
 export default function App() {
+  const {
+    isInstallable,
+    isCheckingInstallPrompt,
+    isInstalled,
+    sessionAcknowledged,
+    isIOS,
+    isAndroid,
+    isDesktop,
+    desktopOS,
+    isInIframe,
+    install,
+    acknowledgeManualInstall,
+  } = usePWAInstall();
+
   return (
     <ErrorBoundary>
-      <AcademicProvider>
-        <AcademicRouter />
-        <OfflineIndicator />
-      </AcademicProvider>
+      {!isInstalled && !sessionAcknowledged ? (
+        <MandatoryInstallGate
+          isInstallable={isInstallable}
+          isCheckingInstallPrompt={isCheckingInstallPrompt}
+          isIOS={isIOS}
+          isAndroid={isAndroid}
+          isDesktop={isDesktop}
+          desktopOS={desktopOS}
+          isInIframe={isInIframe}
+          onInstall={install}
+          onAcknowledgeManualInstall={acknowledgeManualInstall}
+        />
+      ) : (
+        <AcademicProvider>
+          <AcademicRouter />
+          <PWAInstallButton
+            variant="floating"
+            isInstallable={isInstallable}
+            isInstalled={isInstalled}
+            isIOS={isIOS}
+            isDesktop={isDesktop}
+            desktopOS={desktopOS}
+            onInstall={install}
+          />
+          <OfflineIndicator />
+        </AcademicProvider>
+      )}
     </ErrorBoundary>
   );
 }

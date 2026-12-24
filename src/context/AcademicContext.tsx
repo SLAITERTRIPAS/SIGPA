@@ -28,19 +28,25 @@ import {
   getStudentCredential,
   hashPassword,
   isActiveSessionConfirmed,
+  normalizeCompactCode,
   saveStudentCredential,
   setActiveSessionConfirmed,
   setLastUsedStudentNumber,
   verifyPassword,
 } from '../utils/studentAuth';
 import {
+  findLocalWorkspaceByStudentNumber,
   getActiveLocalStudentUid,
+  loadCustomCoursePlansLocal,
   loadCustomUniversitiesLocal,
   loadLocalWorkspace,
   makeLocalStudentUid,
+  saveCustomCoursePlansLocal,
   saveCustomUniversitiesLocal,
   saveLocalWorkspace,
   setActiveLocalStudentUid,
+  StoredCoursePlan,
+  StoredCoursePlanItem,
   synthesizeLocalUser,
 } from '../utils/localStudentWorkspace';
 import { BUILTIN_UNIVERSITIES, CURRICULUM_TEMPLATES, CurriculumTemplateCourse } from '../data/institutionsCatalog';
@@ -75,6 +81,7 @@ import {
   DEFAULT_COURSE_MANAGEMENT,
   DEFAULT_DIRECTOR_PROFILE,
   DEFAULT_LECTURERS,
+  SYSTEM_ADMIN_PROFILE,
 } from '../data/defaultDirectorData';
 import { generateLevelPerformanceReport } from '../utils/directorReportsEngine';
 import {
@@ -306,6 +313,17 @@ interface AcademicContextValue {
   loginAsDirector: (identifier: string, password?: string, courseId?: string) => Promise<boolean>;
   logoutDirector: () => void;
   isDirectorAuthenticated: boolean;
+  isAdminAuthenticated: boolean;
+  loginAsAdmin: (identifier: string, password: string) => boolean;
+  logoutAdmin: () => void;
+  customCoursePlans: Record<string, StoredCoursePlan>;
+  saveCourseCurriculumPlan: (
+    courseKey: string,
+    courseName: string,
+    courses: StoredCoursePlanItem[],
+    options?: { universityAcronym?: string; sourceFileName?: string }
+  ) => void;
+  getCourseCurriculumPlan: (courseId?: string, courseName?: string) => StoredCoursePlan | null;
   getLevelPerformanceReport: (level: number) => LevelPerformanceReport;
 }
 
@@ -363,11 +381,13 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
   const REGISTERED_DIRECTORS_STORAGE_KEY = 'academic_registered_directors_v1';
 
   const DIRECTOR_AUTH_KEY = 'academic_director_authenticated_v1';
+  const ADMIN_AUTH_KEY = 'academic_admin_authenticated_v1';
 
   const [currentRole, setCurrentRole] = useState<UserRole>(() => {
     try {
       const saved = localStorage.getItem(ROLE_STORAGE_KEY);
-      return saved === 'director' ? 'director' : 'student';
+      if (saved === 'director' || saved === 'admin') return saved;
+      return 'student';
     } catch {
       return 'student';
     }
@@ -380,6 +400,18 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       return false;
     }
   });
+
+  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ADMIN_AUTH_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [customCoursePlans, setCustomCoursePlans] = useState<Record<string, StoredCoursePlan>>(() =>
+    loadCustomCoursePlansLocal()
+  );
 
   const [registeredDirectors, setRegisteredDirectors] = useState<CourseDirectorProfile[]>(() => {
     try {
@@ -494,21 +526,37 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     return unsub;
   }, []);
 
-  // Persist local workspace automatically whenever local session state changes
+  // Persist local workspace automatically whenever local OR Firebase session state is loaded
   useEffect(() => {
-    if (!isLocalSession || !localStudentUid || !profile) return;
-    saveLocalWorkspace(localStudentUid, {
-      profile,
-      curriculum,
-      semesters,
-      subjects,
-      history,
-      auditLogs,
-      uploadedDocuments,
-    });
+    if (!profile) return;
+    if (isLocalSession && localStudentUid) {
+      saveLocalWorkspace(localStudentUid, {
+        profile,
+        curriculum,
+        semesters,
+        subjects,
+        history,
+        auditLogs,
+        uploadedDocuments,
+      });
+      return;
+    }
+    if (firebaseUser && !loadingData) {
+      saveLocalWorkspace(firebaseUser.uid, {
+        profile,
+        curriculum,
+        semesters,
+        subjects,
+        history,
+        auditLogs,
+        uploadedDocuments,
+      });
+    }
   }, [
     isLocalSession,
     localStudentUid,
+    firebaseUser,
+    loadingData,
     profile,
     curriculum,
     semesters,
@@ -925,19 +973,21 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
   const confirmCredentials = useCallback(
     async (studentNumber: string, password: string): Promise<boolean> => {
       const normCode = studentNumber.trim().toUpperCase();
+      const compactInput = normalizeCompactCode(studentNumber);
       // 1. Check if profile matches and has passwordHash
       if (profile?.passwordHash) {
         const normProfile = profile.studentNumber.trim().toUpperCase();
-        if (normCode === normProfile) {
-          const match = await verifyPassword(normCode, password, profile.passwordHash);
+        const compactProfile = normalizeCompactCode(profile.studentNumber);
+        if (normCode === normProfile || (compactInput && compactInput === compactProfile)) {
+          const match = await verifyPassword(normProfile, password, profile.passwordHash);
           if (match) {
             setIsCredentialsConfirmed(true);
             setIsRegisteringProfile(false);
             setAwaitingRegistrationConfirm(false);
             setActiveSessionConfirmed(true);
-            setLastUsedStudentNumber(normCode);
+            setLastUsedStudentNumber(normProfile);
             saveStudentCredential({
-              studentNumber: normCode,
+              studentNumber: normProfile,
               passwordHash: profile.passwordHash,
               fullName: profile.fullName,
               email: profile.email || user?.email || '',
@@ -949,19 +999,18 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
             });
             return true;
           }
-          return false;
         }
       }
-      // 2. Check local credentials cache
-      const local = getStudentCredential(normCode);
+      // 2. Check local credentials cache (handles exact, compact, or newly reset passwords)
+      const local = getStudentCredential(normCode) || findStudentCredentialByIdentifier(studentNumber);
       if (local) {
-        const match = await verifyPassword(normCode, password, local.passwordHash);
+        const match = await verifyPassword(local.studentNumber, password, local.passwordHash);
         if (match) {
           setIsCredentialsConfirmed(true);
           setIsRegisteringProfile(false);
           setAwaitingRegistrationConfirm(false);
           setActiveSessionConfirmed(true);
-          setLastUsedStudentNumber(normCode);
+          setLastUsedStudentNumber(local.studentNumber);
           return true;
         }
       }
@@ -974,50 +1023,104 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     async (studentNumber: string, password: string): Promise<boolean> => {
       const rawIdentifier = studentNumber.trim();
       const normCode = rawIdentifier.toUpperCase();
+      const compactInput = normalizeCompactCode(rawIdentifier);
+      const digitsInput = rawIdentifier.replace(/\D/g, '');
       setAuthError(null);
 
-      // 1. If authenticated and profile is loaded in state
+      // 1. If an active session with profile is already loaded in state
       if (user && profile) {
         const normProfile = profile.studentNumber.trim().toUpperCase();
+        const compactProfile = normalizeCompactCode(profile.studentNumber);
+        const profilePhoneDigits = (profile.phone || '').replace(/\D/g, '');
+
+        const codeMatches =
+          normCode === normProfile ||
+          (compactInput.length >= 4 && compactInput === compactProfile);
         const emailMatches =
-          profile.email && profile.email.trim().toLowerCase() === rawIdentifier.toLowerCase();
-        if (normCode !== normProfile && !emailMatches) {
+          Boolean(profile.email) &&
+          profile.email.trim().toLowerCase() === rawIdentifier.toLowerCase();
+        const phoneMatches =
+          digitsInput.length >= 6 &&
+          Boolean(profilePhoneDigits) &&
+          (profilePhoneDigits.includes(digitsInput) || digitsInput.includes(profilePhoneDigits));
+
+        if (codeMatches || emailMatches || phoneMatches) {
+          const effectiveCode = normProfile;
+          const local = getStudentCredential(effectiveCode);
+          const matchesFirestore = profile.passwordHash
+            ? await verifyPassword(effectiveCode, password, profile.passwordHash)
+            : true;
+          const matchesLocal = local?.passwordHash
+            ? await verifyPassword(effectiveCode, password, local.passwordHash)
+            : false;
+
+          if (matchesFirestore || matchesLocal) {
+            setIsCredentialsConfirmed(true);
+            setActiveSessionConfirmed(true);
+            setLastUsedStudentNumber(effectiveCode);
+            saveStudentCredential({
+              studentNumber: effectiveCode,
+              passwordHash: local?.passwordHash || profile.passwordHash || '',
+              fullName: profile.fullName,
+              email: profile.email || user.email || '',
+              phone: profile.phone || '',
+              uid: profile.uid,
+              courseName: profile.courseName,
+              universityAcronym: profile.universityAcronym,
+              lastLoginAt: new Date().toISOString(),
+            });
+            if (!matchesFirestore && matchesLocal && local && firebaseUser) {
+              updateDoc(doc(db, 'students', firebaseUser.uid), {
+                passwordHash: local.passwordHash,
+                updatedAt: serverTimestamp(),
+              }).catch(() => {});
+            }
+            return true;
+          }
           throw new Error(
-            `O código "${normCode}" não corresponde à conta actualmente ligada (${profile.email || user.email}). Utilize o código "${profile.studentNumber}" ou termine a sessão.`
+            `Senha incorrecta para a conta "${profile.studentNumber}". Verifique a senha ou clique em "• Esqueci a senha" para recuperar via MFA.`
           );
         }
 
-        const effectiveCode = normProfile;
-        const local = getStudentCredential(effectiveCode);
-        const matchesFirestore = profile.passwordHash
-          ? await verifyPassword(effectiveCode, password, profile.passwordHash)
-          : true;
-        const matchesLocal = local
-          ? await verifyPassword(effectiveCode, password, local.passwordHash)
-          : false;
-
-        if (matchesFirestore || matchesLocal) {
-          setIsCredentialsConfirmed(true);
-          setActiveSessionConfirmed(true);
-          setLastUsedStudentNumber(effectiveCode);
-          // Sync local password hash to Firestore if MFA reset updated local cache
-          if (!matchesFirestore && matchesLocal && local && firebaseUser) {
-            updateDoc(doc(db, 'students', firebaseUser.uid), {
-              passwordHash: local.passwordHash,
-              updatedAt: serverTimestamp(),
-            }).catch(() => {});
+        // Switching to a different registered account from an unconfirmed session
+        const otherLocal =
+          getStudentCredential(normCode) || findStudentCredentialByIdentifier(rawIdentifier);
+        if (otherLocal) {
+          if (otherLocal.passwordHash) {
+            const otherMatch = await verifyPassword(
+              otherLocal.studentNumber,
+              password,
+              otherLocal.passwordHash
+            );
+            if (!otherMatch) {
+              throw new Error(
+                `Senha incorrecta para a conta "${otherLocal.studentNumber}". Verifique a senha ou clique em "• Esqueci a senha" para recuperar via MFA.`
+              );
+            }
           }
-          return true;
+          if (firebaseUser) {
+            await signOut(auth).catch(() => {});
+          }
+          setLocalStudentUid(null);
+          setActiveLocalStudentUid(null);
+        } else {
+          throw new Error(
+            `O identificador "${rawIdentifier}" não corresponde à conta actualmente ligada (${profile.studentNumber} / ${profile.email || user.email}). Utilize o código "${profile.studentNumber}" ou clique em "Criar Conta de Estudante".`
+          );
         }
-        return false;
       }
 
-      // 2. Look up local credentials by Student Code, Email, or Phone
-      const local = getStudentCredential(normCode) || findStudentCredentialByIdentifier(rawIdentifier);
+      // 2. Look up registered credentials by Student Code (exact or compact), Email, or Phone
+      const local =
+        getStudentCredential(normCode) || findStudentCredentialByIdentifier(rawIdentifier);
       if (local) {
-        const match = await verifyPassword(local.studentNumber, password, local.passwordHash);
-        if (!match) {
-          return false;
+        if (local.passwordHash) {
+          const match = await verifyPassword(local.studentNumber, password, local.passwordHash);
+          if (!match) {
+            throw new Error(
+              `Senha incorrecta para a conta "${local.studentNumber}". Verifique a senha ou clique em "• Esqueci a senha" para recuperar via MFA.`
+            );
+          }
         }
 
         // Try Firebase Email/Password sign-in if email is available (never force Google popup)
@@ -1034,33 +1137,146 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        // Fallback / Primary local workspace hydration
+        // Hydrate from existing local workspace (uid match, local_<code > match, or scan by studentNumber)
         const candidateUids = [local.uid, makeLocalStudentUid(local.studentNumber)].filter(Boolean);
+        let resolvedUid: string | null = null;
+        let resolvedWs = null as ReturnType<typeof loadLocalWorkspace>;
+
         for (const candUid of candidateUids) {
           const ws = loadLocalWorkspace(candUid);
           if (ws?.profile) {
-            setProfile(ws.profile);
-            setCurriculum(ws.curriculum);
-            setSemesters(ws.semesters);
-            setSubjects(ws.subjects);
-            setHistory(ws.history);
-            setAuditLogs(ws.auditLogs);
-            setUploadedDocuments(ws.uploadedDocuments);
-            setLocalStudentUid(candUid);
-            setActiveLocalStudentUid(candUid);
-            setSelectedSemesterNumber(ws.profile.currentSemester || 1);
-            setIsCredentialsConfirmed(true);
-            setIsRegisteringProfile(false);
-            setAwaitingRegistrationConfirm(false);
-            setActiveSessionConfirmed(true);
-            setLastUsedStudentNumber(local.studentNumber);
-            setLoadingData(false);
-            return true;
+            resolvedUid = candUid;
+            resolvedWs = ws;
+            break;
           }
         }
+
+        if (!resolvedWs) {
+          const byNum = findLocalWorkspaceByStudentNumber(local.studentNumber);
+          if (byNum) {
+            resolvedUid = byNum.uid;
+            resolvedWs = byNum.workspace;
+          }
+        }
+
+        // Legacy Google-registered accounts without a local workspace mirror yet:
+        // synthesize a complete workspace from the verified credential record so the user enters seamlessly.
+        if (!resolvedWs || !resolvedWs.profile) {
+          const fallbackUid = local.uid || makeLocalStudentUid(local.studentNumber);
+          const normCourse = (local.courseName || '').toLowerCase();
+          let matchedTpl = null;
+          if (normCourse.includes('informática aplicada') || normCourse.includes('informatica aplicada')) {
+            matchedTpl = CURRICULUM_TEMPLATES.informatica_aplicada;
+          } else if (
+            normCourse.includes('informática') ||
+            normCourse.includes('informatica') ||
+            normCourse.includes('computação') ||
+            normCourse.includes('computacao') ||
+            normCourse.includes('software')
+          ) {
+            matchedTpl = CURRICULUM_TEMPLATES.informatica;
+          } else if (
+            normCourse.includes('gestão') ||
+            normCourse.includes('gestao') ||
+            normCourse.includes('economia') ||
+            normCourse.includes('administração') ||
+            normCourse.includes('administracao')
+          ) {
+            matchedTpl = CURRICULUM_TEMPLATES.gestao;
+          }
+
+          const synthesizedProfile: StudentProfile = {
+            uid: fallbackUid,
+            email: local.email || `${local.studentNumber.toLowerCase()}@estudante.ac.mz`,
+            fullName: local.fullName || 'Estudante SIGPA',
+            studentNumber: local.studentNumber,
+            passwordHash: local.passwordHash || (await hashPassword(local.studentNumber, password)),
+            idDocumentNumber: 'A actualizar no Perfil',
+            birthDate: '2000-01-01',
+            gender: 'Outro',
+            phone: local.phone || '+258 84 000 0000',
+            address: 'Moçambique',
+            photoUrl: '',
+            universityId: 'univ_sigpa',
+            universityName: local.universityAcronym || 'Instituição de Ensino Superior',
+            universityAcronym: local.universityAcronym || 'IES',
+            facultyId: 'fac_sigpa',
+            facultyName: 'Faculdade Académica',
+            courseId: 'crs_sigpa',
+            courseName: local.courseName || 'Licenciatura em Informática Aplicada',
+            academicDegree: 'Licenciatura',
+            courseDurationYears: 4,
+            totalSemesters: 8,
+            admissionYear: new Date().getFullYear(),
+            regime: 'Laboral',
+            currentSemester: 1,
+            curriculumLoaded: Boolean(matchedTpl),
+            courseCompleted: false,
+          };
+
+          const seededCurriculum: CurriculumCourse[] = matchedTpl
+            ? matchedTpl.courses.map((c) => ({
+                id: sanitizeId(`cc_${c.semesterNumber}_${c.code}`),
+                uid: fallbackUid,
+                code: c.code.slice(0, 30),
+                name: c.name.slice(0, 160),
+                semesterNumber: Math.round(c.semesterNumber),
+                credits: Number(c.credits),
+                workloadHours: Math.round(c.workloadHours),
+                courseType: c.courseType,
+                prerequisites: c.prerequisites.slice(0, 10),
+              }))
+            : [];
+
+          resolvedUid = fallbackUid;
+          resolvedWs = {
+            profile: synthesizedProfile,
+            curriculum: seededCurriculum,
+            semesters: [],
+            subjects: [],
+            history: [],
+            auditLogs: [
+              {
+                id: `log_${Date.now()}_hydrate`,
+                uid: fallbackUid,
+                action: 'SESSAO_RESTAURADA',
+                details: `Área de trabalho restaurada para ${synthesizedProfile.fullName} (${synthesizedProfile.studentNumber}).`,
+                semesterNumber: 1,
+                createdAt: { seconds: Math.floor(Date.now() / 1000) },
+              },
+            ],
+            uploadedDocuments: [],
+            updatedAt: new Date().toISOString(),
+          };
+          saveLocalWorkspace(fallbackUid, resolvedWs);
+        }
+
+        const effectiveProfile: StudentProfile = {
+          ...resolvedWs.profile!,
+          passwordHash: local.passwordHash || resolvedWs.profile!.passwordHash,
+        };
+        const targetLocalUid = resolvedUid || makeLocalStudentUid(local.studentNumber);
+
+        setProfile(effectiveProfile);
+        setCurriculum(resolvedWs.curriculum);
+        setSemesters(resolvedWs.semesters);
+        setSubjects(resolvedWs.subjects);
+        setHistory(resolvedWs.history);
+        setAuditLogs(resolvedWs.auditLogs);
+        setUploadedDocuments(resolvedWs.uploadedDocuments);
+        setLocalStudentUid(targetLocalUid);
+        setActiveLocalStudentUid(targetLocalUid);
+        setSelectedSemesterNumber(effectiveProfile.currentSemester || 1);
+        setIsCredentialsConfirmed(true);
+        setIsRegisteringProfile(false);
+        setAwaitingRegistrationConfirm(false);
+        setActiveSessionConfirmed(true);
+        setLastUsedStudentNumber(local.studentNumber);
+        setLoadingData(false);
+        return true;
       }
 
-      // 3. Direct Email + Password Firebase Sign-In (for accounts created in Firebase Email/Password on another device)
+      // 3. Direct Email + Password Firebase Sign-In (cross-browser/cross-origin login with registered email)
       if (rawIdentifier.includes('@')) {
         try {
           const cred = await signInWithEmailAndPassword(auth, rawIdentifier, password);
@@ -1563,6 +1779,87 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const loginAsAdmin = useCallback((identifier: string, password: string): boolean => {
+    const cleanId = identifier.trim();
+    const compactId = cleanId.replace(/\s+/g, '');
+    const cleanPwd = password.trim();
+
+    const matchesId =
+      compactId === SYSTEM_ADMIN_PROFILE.nuit ||
+      compactId.toLowerCase() === 'admin' ||
+      cleanId.toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase();
+
+    if (!matchesId || cleanPwd !== SYSTEM_ADMIN_PROFILE.password) {
+      return false;
+    }
+
+    setIsAdminAuthenticated(true);
+    setIsDirectorAuthenticated(false);
+    setCurrentRole('admin');
+    try {
+      localStorage.setItem(ADMIN_AUTH_KEY, 'true');
+      localStorage.removeItem(DIRECTOR_AUTH_KEY);
+      localStorage.setItem(ROLE_STORAGE_KEY, 'admin');
+    } catch {
+      // ignore
+    }
+    return true;
+  }, []);
+
+  const logoutAdmin = useCallback(() => {
+    setIsAdminAuthenticated(false);
+    setCurrentRole('student');
+    try {
+      localStorage.removeItem(ADMIN_AUTH_KEY);
+      localStorage.setItem(ROLE_STORAGE_KEY, 'student');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const saveCourseCurriculumPlan = useCallback(
+    (
+      courseKey: string,
+      courseName: string,
+      courses: StoredCoursePlanItem[],
+      options?: { universityAcronym?: string; sourceFileName?: string }
+    ) => {
+      const safeKey = sanitizeId(courseKey) || sanitizeId(courseName) || 'custom_course';
+      const entry: StoredCoursePlan = {
+        courseKey: safeKey,
+        courseName: courseName.trim(),
+        universityAcronym: options?.universityAcronym,
+        sourceFileName: options?.sourceFileName,
+        updatedAt: new Date().toISOString(),
+        courses,
+      };
+      setCustomCoursePlans((prev) => {
+        const next = { ...prev, [safeKey]: entry };
+        saveCustomCoursePlansLocal(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const getCourseCurriculumPlan = useCallback(
+    (courseId?: string, courseName?: string): StoredCoursePlan | null => {
+      if (courseId) {
+        const byId = customCoursePlans[courseId] || customCoursePlans[sanitizeId(courseId)];
+        if (byId) return byId;
+      }
+      if (courseName) {
+        const normName = courseName.trim().toLowerCase();
+        const found = Object.values(customCoursePlans).find(
+          (p) => p.courseName.trim().toLowerCase() === normName
+        );
+        if (found) return found;
+      }
+      return null;
+    },
+    [customCoursePlans]
+  );
+
   const getLevelPerformanceReport = useCallback(
     (level: number): LevelPerformanceReport => {
       const assignmentsMap = new Map<string, { lecturerName: string; lecturerCategory: string }>();
@@ -1926,10 +2223,13 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       normalizedProfileFields.curriculumPlanFileUploadedAt = String(input.curriculumPlanFileUploadedAt).trim().slice(0, 40);
     }
 
-    // Match curriculum template
+    // Match custom admin-uploaded course plan first, then built-in curriculum template
+    const adminPlan = getCourseCurriculumPlan(courseId, courseName);
     const normCourse = courseName.toLowerCase();
-    let matchedTpl = null;
-    if (normCourse.includes('informática aplicada') || normCourse.includes('informatica aplicada')) {
+    let matchedTpl: { courses: CurriculumTemplateCourse[] } | null = null;
+    if (adminPlan && adminPlan.courses.length > 0) {
+      matchedTpl = { courses: adminPlan.courses };
+    } else if (normCourse.includes('informática aplicada') || normCourse.includes('informatica aplicada')) {
       matchedTpl = CURRICULUM_TEMPLATES.informatica_aplicada;
     } else if (
       normCourse.includes('informática') ||
@@ -2144,6 +2444,76 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       semesterNumber: 1,
       createdAt: serverTimestamp(),
     }).catch(() => {});
+
+    // Mirror registered Firebase profile + curriculum into local workspace cache for offline/fallback credential login
+    const mirroredProfile: StudentProfile = {
+      uid,
+      email,
+      fullName,
+      studentNumber,
+      idDocumentNumber,
+      birthDate,
+      gender,
+      phone,
+      address,
+      photoUrl,
+      provinceId: input.provinceId,
+      provinceName: input.provinceName,
+      districtId: input.districtId,
+      districtName: input.districtName,
+      universityId,
+      universityName,
+      universityAcronym,
+      universityLogoUrl: normalizedProfileFields.universityLogoUrl as string | undefined,
+      facultyId,
+      facultyName,
+      courseId,
+      courseName,
+      academicDegree,
+      courseDurationYears,
+      totalSemesters,
+      admissionYear,
+      regime: (normalizedProfileFields.regime as StudyRegime | undefined) || 'Laboral',
+      passwordHash: normalizedProfileFields.passwordHash as string | undefined,
+      curriculumPlanFileName: normalizedProfileFields.curriculumPlanFileName as string | undefined,
+      curriculumPlanFileUploadedAt: normalizedProfileFields.curriculumPlanFileUploadedAt as string | undefined,
+      currentSemester: 1,
+      curriculumLoaded: Boolean(matchedTpl),
+      courseCompleted: false,
+    };
+    const mirroredCurriculum: CurriculumCourse[] = matchedTpl
+      ? matchedTpl.courses
+          .filter((c) => c.semesterNumber <= totalSemesters)
+          .map((c) => ({
+            id: sanitizeId(`cc_${c.semesterNumber}_${c.code}`),
+            uid,
+            code: c.code.slice(0, 30),
+            name: c.name.slice(0, 160),
+            semesterNumber: Math.round(c.semesterNumber),
+            credits: Number(c.credits),
+            workloadHours: Math.round(c.workloadHours),
+            courseType: c.courseType,
+            prerequisites: c.prerequisites.slice(0, 10),
+          }))
+      : [];
+    saveLocalWorkspace(uid, {
+      profile: mirroredProfile,
+      curriculum: mirroredCurriculum,
+      semesters: [],
+      subjects: [],
+      history: [],
+      auditLogs: [
+        {
+          id: logId,
+          uid,
+          action: 'REGISTO_ESTUDANTE',
+          details: `Conta académica criada para ${fullName} (${courseName} - ${universityAcronym}).`,
+          semesterNumber: 1,
+          createdAt: { seconds: Math.floor(Date.now() / 1000) },
+        },
+      ],
+      uploadedDocuments: [],
+    });
 
     setAwaitingRegistrationConfirm(true);
   };
@@ -4776,6 +5146,12 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     loginAsDirector,
     logoutDirector,
     isDirectorAuthenticated,
+    isAdminAuthenticated,
+    loginAsAdmin,
+    logoutAdmin,
+    customCoursePlans,
+    saveCourseCurriculumPlan,
+    getCourseCurriculumPlan,
     getLevelPerformanceReport,
   };
 

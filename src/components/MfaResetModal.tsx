@@ -6,6 +6,7 @@ import {
   hashPassword,
   StudentCredentialRecord,
 } from '../utils/studentAuth';
+import { updateLocalWorkspacePasswordHash } from '../utils/localStudentWorkspace';
 import { useAcademic } from '../context/AcademicContext';
 
 interface MfaResetModalProps {
@@ -173,6 +174,8 @@ export function MfaResetModal({ isOpen, onClose, onSuccess }: MfaResetModalProps
           lastLoginAt: new Date().toISOString(),
         });
       }
+
+      updateLocalWorkspacePasswordHash(studentNum, newHash);
 
       if (user && profile && profile.studentNumber.trim().toUpperCase() === studentNum) {
         await updateStudentProfile({ passwordHash: newHash }).catch(() => {});

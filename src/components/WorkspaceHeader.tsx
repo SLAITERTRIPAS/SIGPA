@@ -239,8 +239,8 @@ export function WorkspaceHeader({
   return (
     <header className="sticky top-0 z-40 bg-[#05122b] text-white border-b border-blue-900/70 px-4 lg:px-6 py-2.5 no-print shadow-sm">
       <div className="flex items-center justify-between gap-4">
-        {/* Esquerda: Botão de Menu para ecrãs móveis */}
-        <div className="flex items-center shrink-0">
+        {/* Esquerda: Botão de Menu para ecrãs móveis + Logotipo SIGPA */}
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={onOpenMobileMenu}
@@ -249,6 +249,18 @@ export function WorkspaceHeader({
           >
             <Menu className="w-5 h-5" />
           </button>
+          <div className="flex items-center gap-2">
+            <div className="w-9 h-9 rounded-lg bg-white border border-blue-700/60 p-0.5 flex items-center justify-center shrink-0 overflow-hidden shadow-xs">
+              <img
+                src="/assets/aistudio/image_c8e2a82d.png"
+                alt="SIGPA"
+                className="w-full h-full object-contain"
+              />
+            </div>
+            <span className="hidden xl:inline text-xs font-bold tracking-wide text-slate-100">
+              SIGPA
+            </span>
+          </div>
         </div>
 
         {/* Centro: Data, Relógio em Tempo Real & Localização/Clima */}

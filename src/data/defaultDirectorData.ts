@@ -5,6 +5,20 @@ import {
   SubjectLecturerAssignment,
 } from '../types/academic';
 
+export interface SystemAdminProfile {
+  nuit: string;
+  password: string;
+  fullName: string;
+  email: string;
+}
+
+export const SYSTEM_ADMIN_PROFILE: SystemAdminProfile = {
+  nuit: '108164611',
+  password: '231383',
+  fullName: 'SLAITER TRIPAS',
+  email: 'slaitertripas@gmail.com',
+};
+
 export const DEFAULT_DIRECTOR_PROFILE: CourseDirectorProfile = {
   id: 'dir_cossa_01',
   fullName: 'Prof. Doutor Armando Manuel Cossa',

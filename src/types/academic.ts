@@ -277,7 +277,7 @@ export interface CourseChatMessage {
   createdAt?: unknown;
 }
 
-export type UserRole = 'student' | 'director';
+export type UserRole = 'student' | 'director' | 'admin';
 
 export interface CourseDirectorProfile {
   id: string;

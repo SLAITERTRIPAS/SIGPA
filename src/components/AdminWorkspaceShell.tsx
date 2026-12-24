@@ -1,0 +1,2027 @@
+import React, { useMemo, useState } from 'react';
+import {
+  BarChart3,
+  BookOpen,
+  Building2,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Globe,
+  GraduationCap,
+  KeyRound,
+  Layers,
+  LogOut,
+  Plus,
+  Printer,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import { useAcademic } from '../context/AcademicContext';
+import { SYSTEM_ADMIN_PROFILE } from '../data/defaultDirectorData';
+import { CURRICULUM_TEMPLATES } from '../data/institutionsCatalog';
+import { MOZAMBIQUE_IES_CANONICAL } from '../data/mozambiqueIesDirectory';
+import { MOZAMBIQUE_PROVINCES_DISTRICTS } from '../data/mozambiqueProvinces';
+import { CourseDirectorProfile, CourseType, StudyRegime } from '../types/academic';
+import { compressImageToLogoDataUrl } from '../utils/fileStorage';
+import { StoredCoursePlanItem } from '../utils/localStudentWorkspace';
+import { listRegisteredStudents } from '../utils/studentAuth';
+import { InstitutionLogo } from './InstitutionLogo';
+import { MozambiqueIesDirectoryPanel } from './MozambiqueIesDirectoryPanel';
+import { PWAInstallButton } from './PWAInstallButton';
+
+type AdminTab =
+  | 'admin_reports'
+  | 'admin_directors'
+  | 'admin_institutions'
+  | 'admin_courses'
+  | 'admin_curriculum'
+  | 'admin_ies_directory';
+
+export function AdminWorkspaceShell() {
+  const {
+    universities,
+    createUniversity,
+    createFaculty,
+    createCourse,
+    registeredDirectors,
+    registerDirectorByAdmin,
+    deleteDirectorByAdmin,
+    loginAsDirector,
+    lecturers,
+    subjectAssignments,
+    customCoursePlans,
+    saveCourseCurriculumPlan,
+    getCourseCurriculumPlan,
+    logoutAdmin,
+  } = useAcademic();
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('admin_reports');
+  const [isSidebarMinimized, setIsSidebarMinimized] = useState(false);
+
+  // Global feedback banners
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const clearBanners = () => {
+    setNotice(null);
+    setError(null);
+  };
+
+  // --- Computed System Metrics ---
+  const allFaculties = useMemo(
+    () =>
+      universities.flatMap((u) =>
+        u.faculties.map((f) => ({
+          ...f,
+          universityName: u.name,
+          universityAcronym: u.acronym,
+        }))
+      ),
+    [universities]
+  );
+
+  const allCourses = useMemo(
+    () =>
+      universities.flatMap((u) =>
+        u.faculties.flatMap((f) =>
+          f.courses.map((c) => ({
+            ...c,
+            universityName: u.name,
+            universityAcronym: u.acronym,
+            facultyName: f.name,
+          }))
+        )
+      ),
+    [universities]
+  );
+
+  const registeredStudents = useMemo(() => listRegisteredStudents(), []);
+
+  const regimeBreakdown = useMemo(() => {
+    const counts = { Laboral: 0, 'Pós-laboral': 0, EAD: 0 };
+    allCourses.forEach((c) => {
+      const r = c.regime || 'Laboral';
+      if (r in counts) counts[r] += 1;
+    });
+    return counts;
+  }, [allCourses]);
+
+  // --- Tab 2: Diretores do Curso State ---
+  const [dirUnivId, setDirUnivId] = useState(universities[0]?.id || '');
+  const dirUniv = useMemo(
+    () => universities.find((u) => u.id === dirUnivId) || universities[0] || null,
+    [universities, dirUnivId]
+  );
+  const [dirFacId, setDirFacId] = useState(dirUniv?.faculties[0]?.id || '');
+  const dirFac = useMemo(
+    () => dirUniv?.faculties.find((f) => f.id === dirFacId) || dirUniv?.faculties[0] || null,
+    [dirUniv, dirFacId]
+  );
+  const [dirCourseId, setDirCourseId] = useState(dirFac?.courses[0]?.id || '');
+  const dirCourse = useMemo(
+    () => dirFac?.courses.find((c) => c.id === dirCourseId) || dirFac?.courses[0] || null,
+    [dirFac, dirCourseId]
+  );
+
+  const [dirNuit, setDirNuit] = useState('');
+  const [dirPassword, setDirPassword] = useState('');
+  const [dirFullName, setDirFullName] = useState('');
+  const [dirTitle, setDirTitle] = useState('Prof. Doutor');
+  const [dirEmail, setDirEmail] = useState('');
+  const [dirPhone, setDirPhone] = useState('');
+  const [dirDept, setDirDept] = useState('Departamento Académico');
+
+  const handleRegisterDirector = (e: React.FormEvent) => {
+    e.preventDefault();
+    clearBanners();
+    const cleanNuit = dirNuit.replace(/\s+/g, '');
+    if (!/^\d{9}$/.test(cleanNuit)) {
+      setError('O NUIT do Diretor deve conter exactamente 9 dígitos numéricos.');
+      return;
+    }
+    if (!dirPassword.trim() || dirPassword.trim().length < 4) {
+      setError('Defina uma senha inicial com pelo menos 4 caracteres.');
+      return;
+    }
+    if (!dirFullName.trim() || !dirEmail.trim()) {
+      setError('Preencha o nome completo e o e-mail institucional do Diretor.');
+      return;
+    }
+
+    const created: CourseDirectorProfile = registerDirectorByAdmin({
+      fullName: dirFullName.trim(),
+      title: dirTitle.trim() || 'Prof. Doutor',
+      nuit: cleanNuit,
+      password: dirPassword.trim(),
+      email: dirEmail.trim(),
+      phone: dirPhone.trim(),
+      department: dirDept.trim() || 'Departamento Académico',
+      universityId: dirUniv?.id || 'univ_custom',
+      universityName: dirUniv?.name || 'Instituição de Ensino Superior',
+      universityAcronym: dirUniv?.acronym || 'IES',
+      facultyId: dirFac?.id || 'fac_custom',
+      facultyName: dirFac?.name || 'Faculdade Académica',
+      courseId: dirCourse?.id || 'crs_custom',
+      courseName: dirCourse?.name || 'Licenciatura',
+      academicDegree: dirCourse?.academicDegree || 'Licenciatura',
+    });
+
+    setNotice(
+      `Diretor de Curso "${created.fullName}" registado com sucesso (NUIT: ${created.nuit} | Curso: ${created.courseName}).`
+    );
+    setDirNuit('');
+    setDirPassword('');
+    setDirFullName('');
+    setDirEmail('');
+    setDirPhone('');
+  };
+
+  // --- Tab 3: Instituições & Faculdades State ---
+  const [instSearch, setInstSearch] = useState('');
+  const [newUnivName, setNewUnivName] = useState('');
+  const [newUnivAcronym, setNewUnivAcronym] = useState('');
+  const [newUnivProvId, setNewUnivProvId] = useState(MOZAMBIQUE_PROVINCES_DISTRICTS[0]?.id || '');
+  const selectedInstProvince = useMemo(
+    () => MOZAMBIQUE_PROVINCES_DISTRICTS.find((p) => p.id === newUnivProvId) || null,
+    [newUnivProvId]
+  );
+  const [newUnivDistId, setNewUnivDistId] = useState(
+    MOZAMBIQUE_PROVINCES_DISTRICTS[0]?.districts[0]?.id || ''
+  );
+  const [newUnivLogoUrl, setNewUnivLogoUrl] = useState('');
+  const [creatingUniv, setCreatingUniv] = useState(false);
+
+  const [facTargetUnivId, setFacTargetUnivId] = useState(universities[0]?.id || '');
+  const [newFacName, setNewFacName] = useState('');
+  const [creatingFac, setCreatingFac] = useState(false);
+
+  const handleUploadInstLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    clearBanners();
+    try {
+      const dataUrl = await compressImageToLogoDataUrl(file);
+      setNewUnivLogoUrl(dataUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao processar logótipo.');
+    }
+  };
+
+  const handleCreateInstitution = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearBanners();
+    if (newUnivName.trim().length < 3 || newUnivAcronym.trim().length < 2) {
+      setError('Indique o nome completo e a sigla oficial da instituição.');
+      return;
+    }
+    setCreatingUniv(true);
+    try {
+      const created = await createUniversity(newUnivName.trim(), newUnivAcronym.trim(), {
+        provinceId: newUnivProvId || undefined,
+        districtId: newUnivDistId || undefined,
+        logoUrl: newUnivLogoUrl || undefined,
+      });
+      setFacTargetUnivId(created.id);
+      setCourseTargetUnivId(created.id);
+      setPlanTargetUnivId(created.id);
+      setNewUnivName('');
+      setNewUnivAcronym('');
+      setNewUnivLogoUrl('');
+      setNotice(`Instituição "${created.name} (${created.acronym})" registada no catálogo do sistema.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao registar instituição.');
+    } finally {
+      setCreatingUniv(false);
+    }
+  };
+
+  const handleCreateFaculty = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearBanners();
+    if (!facTargetUnivId || newFacName.trim().length < 3) {
+      setError('Seleccione a instituição e indique o nome da faculdade/escola.');
+      return;
+    }
+    setCreatingFac(true);
+    try {
+      const created = await createFaculty(facTargetUnivId, newFacName.trim());
+      setCourseTargetUnivId(facTargetUnivId);
+      setCourseTargetFacId(created.id);
+      setNewFacName('');
+      setNotice(`Faculdade "${created.name}" adicionada com sucesso.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao adicionar faculdade.');
+    } finally {
+      setCreatingFac(false);
+    }
+  };
+
+  const filteredUniversities = useMemo(() => {
+    const q = instSearch.trim().toLowerCase();
+    if (!q) return universities;
+    return universities.filter(
+      (u) =>
+        u.name.toLowerCase().includes(q) ||
+        u.acronym.toLowerCase().includes(q) ||
+        (u.provinceId || '').toLowerCase().includes(q)
+    );
+  }, [universities, instSearch]);
+
+  // --- Tab 4: Cursos State ---
+  const [courseTargetUnivId, setCourseTargetUnivId] = useState(universities[0]?.id || '');
+  const courseTargetUniv = useMemo(
+    () => universities.find((u) => u.id === courseTargetUnivId) || universities[0] || null,
+    [universities, courseTargetUnivId]
+  );
+  const [courseTargetFacId, setCourseTargetFacId] = useState(
+    courseTargetUniv?.faculties[0]?.id || ''
+  );
+  const [newCourseName, setNewCourseName] = useState('');
+  const [newCourseDegree, setNewCourseDegree] = useState('Licenciatura');
+  const [newCourseYears, setNewCourseYears] = useState(4);
+  const [newCourseSemesters, setNewCourseSemesters] = useState(8);
+  const [newCourseRegime, setNewCourseRegime] = useState<StudyRegime>('Laboral');
+  const [creatingCourse, setCreatingCourse] = useState(false);
+  const [courseSearch, setCourseSearch] = useState('');
+
+  const handleCreateCourse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearBanners();
+    const effUnivId = courseTargetUniv?.id;
+    const effFacId = courseTargetFacId || courseTargetUniv?.faculties[0]?.id;
+    if (!effUnivId || !effFacId) {
+      setError('Seleccione uma instituição que possua pelo menos uma faculdade registada.');
+      return;
+    }
+    if (newCourseName.trim().length < 2) {
+      setError('Indique o nome do curso.');
+      return;
+    }
+    setCreatingCourse(true);
+    try {
+      const created = await createCourse(effUnivId, effFacId, {
+        name: newCourseName.trim(),
+        academicDegree: newCourseDegree.trim() || 'Licenciatura',
+        durationYears: Number(newCourseYears) || 4,
+        totalSemesters: Number(newCourseSemesters) || 8,
+        regime: newCourseRegime,
+      });
+      setPlanTargetUnivId(effUnivId);
+      setPlanTargetFacId(effFacId);
+      setPlanTargetCourseId(created.id);
+      setNewCourseName('');
+      setNotice(
+        `Curso "${created.name}" (${created.regime}) registado com sucesso em ${courseTargetUniv?.acronym}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao registar curso.');
+    } finally {
+      setCreatingCourse(false);
+    }
+  };
+
+  const filteredCourses = useMemo(() => {
+    const q = courseSearch.trim().toLowerCase();
+    if (!q) return allCourses;
+    return allCourses.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.universityName.toLowerCase().includes(q) ||
+        c.universityAcronym.toLowerCase().includes(q) ||
+        c.facultyName.toLowerCase().includes(q)
+    );
+  }, [allCourses, courseSearch]);
+
+  // --- Tab 5: Carregar Plano do Curso State ---
+  const [planTargetUnivId, setPlanTargetUnivId] = useState(universities[0]?.id || '');
+  const planTargetUniv = useMemo(
+    () => universities.find((u) => u.id === planTargetUnivId) || universities[0] || null,
+    [universities, planTargetUnivId]
+  );
+  const [planTargetFacId, setPlanTargetFacId] = useState(planTargetUniv?.faculties[0]?.id || '');
+  const planTargetFac = useMemo(
+    () =>
+      planTargetUniv?.faculties.find((f) => f.id === planTargetFacId) ||
+      planTargetUniv?.faculties[0] ||
+      null,
+    [planTargetUniv, planTargetFacId]
+  );
+  const [planTargetCourseId, setPlanTargetCourseId] = useState(
+    planTargetFac?.courses[0]?.id || ''
+  );
+  const planTargetCourse = useMemo(
+    () =>
+      planTargetFac?.courses.find((c) => c.id === planTargetCourseId) ||
+      planTargetFac?.courses[0] ||
+      null,
+    [planTargetFac, planTargetCourseId]
+  );
+
+  const activeCoursePlan = useMemo(() => {
+    if (!planTargetCourse) return null;
+    return getCourseCurriculumPlan(planTargetCourse.id, planTargetCourse.name);
+  }, [planTargetCourse, getCourseCurriculumPlan]);
+
+  const effectiveCourseSubjects = useMemo<StoredCoursePlanItem[]>(() => {
+    if (activeCoursePlan) return activeCoursePlan.courses;
+    if (!planTargetCourse) return [];
+    const norm = planTargetCourse.name.toLowerCase();
+    if (norm.includes('informática aplicada') || norm.includes('informatica aplicada')) {
+      return CURRICULUM_TEMPLATES.informatica_aplicada.courses;
+    }
+    if (
+      norm.includes('informática') ||
+      norm.includes('informatica') ||
+      norm.includes('computação') ||
+      norm.includes('software')
+    ) {
+      return CURRICULUM_TEMPLATES.informatica.courses;
+    }
+    if (norm.includes('gestão') || norm.includes('gestao') || norm.includes('economia')) {
+      return CURRICULUM_TEMPLATES.gestao.courses;
+    }
+    return [];
+  }, [activeCoursePlan, planTargetCourse]);
+
+  const [subjCode, setSubjCode] = useState('');
+  const [subjName, setSubjName] = useState('');
+  const [subjSemester, setSubjSemester] = useState(1);
+  const [subjCredits, setSubjCredits] = useState(6);
+  const [subjHours, setSubjHours] = useState(64);
+  const [subjType, setSubjType] = useState<CourseType>('Nuclear');
+  const [subjPrereqs, setSubjPrereqs] = useState('');
+  const [uploadingPlanFile, setUploadingPlanFile] = useState(false);
+
+  const handleAddSubjectToPlan = (e: React.FormEvent) => {
+    e.preventDefault();
+    clearBanners();
+    if (!planTargetCourse) {
+      setError('Seleccione um curso primeiro.');
+      return;
+    }
+    if (!subjCode.trim() || !subjName.trim()) {
+      setError('Indique o código e o nome da disciplina.');
+      return;
+    }
+
+    const newItem: StoredCoursePlanItem = {
+      code: subjCode.trim().toUpperCase(),
+      name: subjName.trim(),
+      semesterNumber: Math.max(1, Math.min(20, Number(subjSemester) || 1)),
+      credits: Math.max(1, Number(subjCredits) || 4),
+      workloadHours: Math.max(10, Number(subjHours) || 48),
+      courseType: subjType,
+      prerequisites: subjPrereqs
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    };
+
+    const existing = effectiveCourseSubjects.filter(
+      (s) =>
+        !(s.code.toUpperCase() === newItem.code && s.semesterNumber === newItem.semesterNumber)
+    );
+    const updated = [...existing, newItem].sort(
+      (a, b) => a.semesterNumber - b.semesterNumber || a.code.localeCompare(b.code)
+    );
+
+    saveCourseCurriculumPlan(planTargetCourse.id, planTargetCourse.name, updated, {
+      universityAcronym: planTargetUniv?.acronym,
+      sourceFileName: activeCoursePlan?.sourceFileName || 'Edição Manual do Administrador',
+    });
+
+    setSubjCode('');
+    setSubjName('');
+    setSubjPrereqs('');
+    setNotice(
+      `Disciplina "${newItem.code} — ${newItem.name}" adicionada ao plano do curso "${planTargetCourse.name}".`
+    );
+  };
+
+  const handleRemoveSubjectFromPlan = (code: string, semesterNumber: number) => {
+    if (!planTargetCourse) return;
+    clearBanners();
+    const updated = effectiveCourseSubjects.filter(
+      (s) => !(s.code === code && s.semesterNumber === semesterNumber)
+    );
+    saveCourseCurriculumPlan(planTargetCourse.id, planTargetCourse.name, updated, {
+      universityAcronym: planTargetUniv?.acronym,
+      sourceFileName: activeCoursePlan?.sourceFileName || 'Edição Manual do Administrador',
+    });
+    setNotice(`Disciplina "${code}" removida do plano do curso.`);
+  };
+
+  const handleApplyTemplateToPlan = (templateKey: keyof typeof CURRICULUM_TEMPLATES) => {
+    if (!planTargetCourse) return;
+    clearBanners();
+    const tpl = CURRICULUM_TEMPLATES[templateKey];
+    const filtered = tpl.courses.filter((c) => c.semesterNumber <= planTargetCourse.totalSemesters);
+    saveCourseCurriculumPlan(planTargetCourse.id, planTargetCourse.name, filtered, {
+      universityAcronym: planTargetUniv?.acronym,
+      sourceFileName: tpl.label,
+    });
+    setNotice(
+      `Modelo "${tpl.label}" (${filtered.length} cadeiras) carregado para "${planTargetCourse.name}".`
+    );
+  };
+
+  const handleUploadPlanFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !planTargetCourse) return;
+    clearBanners();
+    setUploadingPlanFile(true);
+
+    try {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.csv') || lower.endsWith('.txt')) {
+        const text = await file.text();
+        const lines = text
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+
+        const parsed: StoredCoursePlanItem[] = [];
+        lines.forEach((line, idx) => {
+          const sep = line.includes(';') ? ';' : ',';
+          const cols = line.split(sep).map((c) => c.trim());
+          if (idx === 0 && /c[oó]digo|code|disciplina/i.test(cols[0] || '')) return;
+          if (cols.length < 2) return;
+          const code = (cols[0] || `DISC${idx + 1}`).toUpperCase().slice(0, 30);
+          const name = (cols[1] || '').slice(0, 160);
+          if (!name) return;
+          const sem = Math.max(1, Math.min(20, Number(cols[2]) || 1));
+          const cred = Math.max(1, Number(cols[3]) || 5);
+          const hrs = Math.max(10, Number(cols[4]) || 60);
+          const rawType = (cols[5] || 'Nuclear').trim();
+          const validType: CourseType = ['Obrigatória', 'Optativa', 'Nuclear', 'Complementar'].includes(
+            rawType
+          )
+            ? (rawType as CourseType)
+            : 'Nuclear';
+          const prereqs = (cols[6] || '')
+            .split('|')
+            .map((p) => p.trim())
+            .filter(Boolean);
+
+          parsed.push({
+            code,
+            name,
+            semesterNumber: sem,
+            credits: cred,
+            workloadHours: hrs,
+            courseType: validType,
+            prerequisites: prereqs,
+          });
+        });
+
+        if (parsed.length === 0) {
+          throw new Error(
+            'Nenhuma disciplina reconhecida no ficheiro. Utilize o formato: Código;Nome;Semestre;Créditos;Horas;Tipo'
+          );
+        }
+
+        saveCourseCurriculumPlan(planTargetCourse.id, planTargetCourse.name, parsed, {
+          universityAcronym: planTargetUniv?.acronym,
+          sourceFileName: file.name,
+        });
+        setNotice(
+          `Plano curricular carregado a partir de "${file.name}" com ${parsed.length} cadeiras para "${planTargetCourse.name}".`
+        );
+        return;
+      }
+
+      // PDF or Image upload via server extraction endpoint
+      const reader = new FileReader();
+      const base64Data: string = await new Promise((resolve, reject) => {
+        reader.onload = () => {
+          const result = String(reader.result || '');
+          const base64 = result.split(',')[1] || '';
+          resolve(base64);
+        };
+        reader.onerror = () => reject(new Error('Falha ao ler ficheiro.'));
+        reader.readAsDataURL(file);
+      });
+
+      const resp = await fetch('/api/documents/parse-grade-statement', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type || 'application/pdf',
+          base64Data,
+          curriculumCourses: [],
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json.error || 'Não foi possível extrair disciplinas do documento.');
+      }
+
+      const entries = Array.isArray(json.entries) ? json.entries : [];
+      if (entries.length === 0) {
+        throw new Error(
+          'Nenhuma disciplina extraída do PDF/imagem. Experimente o formato CSV estruturado ou adicione manualmente abaixo.'
+        );
+      }
+
+      const parsed: StoredCoursePlanItem[] = entries.map(
+        (
+          item: {
+            courseCode?: string;
+            courseName?: string;
+            semesterNumber?: number | null;
+            level?: number | null;
+          },
+          i: number
+        ) => {
+          const sem =
+            typeof item.semesterNumber === 'number' && item.semesterNumber > 0
+              ? item.semesterNumber
+              : typeof item.level === 'number' && item.level > 0
+                ? item.level * 2 - 1
+                : 1;
+          return {
+            code: (item.courseCode || `CAD${String(i + 1).padStart(2, '0')}`)
+              .trim()
+              .toUpperCase()
+              .slice(0, 30),
+            name: (item.courseName || `Disciplina ${i + 1}`).trim().slice(0, 160),
+            semesterNumber: Math.max(1, Math.min(20, sem)),
+            credits: 5,
+            workloadHours: 60,
+            courseType: 'Nuclear',
+            prerequisites: [],
+          };
+        }
+      );
+
+      saveCourseCurriculumPlan(planTargetCourse.id, planTargetCourse.name, parsed, {
+        universityAcronym: planTargetUniv?.acronym,
+        sourceFileName: file.name,
+      });
+      setNotice(
+        `Plano curricular importado de "${file.name}" com ${parsed.length} cadeiras para "${planTargetCourse.name}".`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao carregar plano curricular.');
+    } finally {
+      setUploadingPlanFile(false);
+    }
+  };
+
+  const handleDownloadCsvTemplate = () => {
+    const csv = [
+      'Código;Nome da Disciplina;Semestre;Créditos;Carga Horária;Tipo;Pré-requisitos',
+      'MAT101;Matemática I;1;6;72;Obrigatória;',
+      'INF101;Introdução à Informática;1;6;64;Nuclear;',
+      'INF102;Programação I;2;6;72;Nuclear;INF101',
+    ].join('\n');
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'modelo_plano_curricular_sigpa.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportSystemReportCsv = () => {
+    const lines: string[] = [
+      'Secção;Identificador;Nome;Detalhe;Estado/Extra',
+      `Admin;${SYSTEM_ADMIN_PROFILE.nuit};${SYSTEM_ADMIN_PROFILE.fullName};${SYSTEM_ADMIN_PROFILE.email};Administrador do Sistema`,
+    ];
+    universities.forEach((u) => {
+      lines.push(
+        `Instituição;${u.acronym};${u.name};${u.faculties.length} faculdades;${u.faculties.reduce((acc, f) => acc + f.courses.length, 0)} cursos`
+      );
+    });
+    allCourses.forEach((c) => {
+      const hasCustomPlan = Boolean(getCourseCurriculumPlan(c.id, c.name));
+      lines.push(
+        `Curso;${c.universityAcronym};${c.name};${c.academicDegree} (${c.totalSemesters} semestres);${hasCustomPlan ? 'Plano Carregado' : c.regime || 'Laboral'}`
+      );
+    });
+    registeredDirectors.forEach((d) => {
+      lines.push(
+        `Diretor;${d.nuit || '—'};${d.fullName};${d.courseName};${d.email}`
+      );
+    });
+    registeredStudents.forEach((s) => {
+      lines.push(
+        `Estudante;${s.studentNumber};${s.fullName};${s.courseName} (${s.universityAcronym});${s.email}`
+      );
+    });
+
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `relatorio_sistema_sigpa_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const navItems: Array<{
+    id: AdminTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    description: string;
+  }> = [
+    {
+      id: 'admin_reports',
+      label: 'Relatórios do Sistema',
+      icon: BarChart3,
+      description: 'Indicadores globais, IES, cursos e contas',
+    },
+    {
+      id: 'admin_directors',
+      label: 'Registar Diretores do Curso',
+      icon: UserPlus,
+      description: `${registeredDirectors.length} diretores registados por NUIT`,
+    },
+    {
+      id: 'admin_institutions',
+      label: 'Registar Instituições',
+      icon: Building2,
+      description: `${universities.length} IES · ${allFaculties.length} faculdades`,
+    },
+    {
+      id: 'admin_courses',
+      label: 'Registar Cursos',
+      icon: GraduationCap,
+      description: `${allCourses.length} cursos configurados`,
+    },
+    {
+      id: 'admin_curriculum',
+      label: 'Carregar Plano do Curso',
+      icon: BookOpen,
+      description: `${Object.keys(customCoursePlans).length} planos carregados`,
+    },
+    {
+      id: 'admin_ies_directory',
+      label: 'Directório IES Moçambique',
+      icon: Globe,
+      description: `${MOZAMBIQUE_IES_CANONICAL.length} instituições mapeadas`,
+    },
+  ];
+
+  const totalPlanCredits = useMemo(
+    () => effectiveCourseSubjects.reduce((sum, s) => sum + Number(s.credits || 0), 0),
+    [effectiveCourseSubjects]
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-100 flex flex-col font-sans">
+      {/* Cabeçalho Oficial do Administrador do Sistema */}
+      <header className="sticky top-0 z-40 bg-slate-900 text-white border-b border-amber-500/40 px-4 lg:px-8 py-3 shadow-md print:hidden">
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <InstitutionLogo
+              logoUrl="/assets/aistudio/image_c8e2a82d.png"
+              size="md"
+              shape="rounded"
+              className="border-amber-400 bg-white shrink-0 shadow-xs"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold uppercase tracking-wider">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Administrador do Sistema
+                </span>
+                <span className="text-[11px] font-mono text-amber-200 font-semibold hidden sm:inline">
+                  NUIT: {SYSTEM_ADMIN_PROFILE.nuit}
+                </span>
+              </div>
+              <h1 className="text-base font-bold text-white truncate leading-tight mt-0.5">
+                SIGPA · Consola de Administração Institucional
+              </h1>
+              <p className="text-[11px] text-slate-300 truncate hidden md:block">
+                Gestão de Instituições, Cursos, Planos Curriculares, Diretores e Relatórios do Sistema
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <PWAInstallButton variant="header" className="hidden sm:inline-flex" />
+            <div className="hidden lg:flex flex-col text-right">
+              <span className="text-xs font-bold text-slate-100">{SYSTEM_ADMIN_PROFILE.fullName}</span>
+              <span className="text-[11px] font-mono text-amber-300/90">
+                {SYSTEM_ADMIN_PROFILE.email}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={logoutAdmin}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg transition-colors cursor-pointer shadow-xs"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Terminar Sessão</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="flex-1 flex max-w-7xl w-full mx-auto px-4 lg:px-8 py-6 gap-6">
+        {/* Menu Lateral do Administrador */}
+        <aside
+          className={`shrink-0 transition-all duration-200 print:hidden ${
+            isSidebarMinimized ? 'w-16' : 'w-64 lg:w-72'
+          }`}
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm sticky top-20 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              {!isSidebarMinimized && (
+                <div>
+                  <h2 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                    Menu do Administrador
+                  </h2>
+                  <p className="text-[11px] text-slate-500">Administração Central SIGPA</p>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsSidebarMinimized(!isSidebarMinimized)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer mx-auto"
+                title={isSidebarMinimized ? 'Expandir Menu' : 'Minimizar Menu'}
+              >
+                {isSidebarMinimized ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+              </button>
+            </div>
+
+            <nav className="space-y-1.5">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      clearBanners();
+                      setActiveTab(item.id);
+                    }}
+                    className={`w-full text-left p-3 rounded-xl transition-all cursor-pointer flex items-center gap-3 ${
+                      isActive
+                        ? 'bg-[#0b4b75] text-white shadow-sm'
+                        : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-5 h-5 shrink-0 ${isActive ? 'text-amber-300' : 'text-slate-500'}`}
+                    />
+                    {!isSidebarMinimized && (
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold leading-tight truncate">{item.label}</p>
+                        <p
+                          className={`text-[10px] mt-0.5 truncate ${
+                            isActive ? 'text-blue-100' : 'text-slate-500'
+                          }`}
+                        >
+                          {item.description}
+                        </p>
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {!isSidebarMinimized && (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600 space-y-1">
+                <p className="font-bold text-slate-800">{SYSTEM_ADMIN_PROFILE.fullName}</p>
+                <p className="font-mono text-[10px]">NUIT: {SYSTEM_ADMIN_PROFILE.nuit}</p>
+                <p className="font-mono text-[10px] truncate">{SYSTEM_ADMIN_PROFILE.email}</p>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* Área Principal do Administrador */}
+        <main className="flex-1 min-w-0 space-y-5">
+          {error && (
+            <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs font-semibold text-red-800 print:hidden">
+              {error}
+            </div>
+          )}
+
+          {notice && (
+            <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-semibold text-emerald-800 flex items-center gap-2 print:hidden">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+              <span>{notice}</span>
+            </div>
+          )}
+
+          {/* 1. RELATÓRIOS DO SISTEMA */}
+          {activeTab === 'admin_reports' && (
+            <div className="space-y-6">
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">
+                    Relatório Geral do Sistema · SIGPA
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Consolidação de instituições registadas, cursos, planos curriculares, diretores e utilizadores.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 print:hidden">
+                  <button
+                    type="button"
+                    onClick={handleExportSystemReportCsv}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 text-[#0b4b75]" />
+                    <span>Exportar CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#0b4b75] hover:bg-[#083858] rounded-xl cursor-pointer shadow-xs"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>Imprimir Relatório</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* KPIs Reais do Sistema */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                    <span>Instituições (IES)</span>
+                    <Building2 className="w-4 h-4 text-[#0b4b75]" />
+                  </div>
+                  <p className="text-2xl font-extrabold text-slate-900 mt-2">{universities.length}</p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {allFaculties.length} faculdades · {MOZAMBIQUE_IES_CANONICAL.length} IES no directório nacional
+                  </p>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                    <span>Cursos & Regimes</span>
+                    <GraduationCap className="w-4 h-4 text-emerald-700" />
+                  </div>
+                  <p className="text-2xl font-extrabold text-slate-900 mt-2">{allCourses.length}</p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Laboral: {regimeBreakdown.Laboral} · Pós: {regimeBreakdown['Pós-laboral']} · EAD: {regimeBreakdown.EAD}
+                  </p>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                    <span>Planos Curriculares</span>
+                    <BookOpen className="w-4 h-4 text-indigo-700" />
+                  </div>
+                  <p className="text-2xl font-extrabold text-slate-900 mt-2">
+                    {Object.keys(CURRICULUM_TEMPLATES).length + Object.keys(customCoursePlans).length}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {Object.keys(customCoursePlans).length} personalizados pelo Admin + {Object.keys(CURRICULUM_TEMPLATES).length} base
+                  </p>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+                    <span>Diretores & Estudantes</span>
+                    <Users className="w-4 h-4 text-amber-600" />
+                  </div>
+                  <p className="text-2xl font-extrabold text-slate-900 mt-2">
+                    {registeredDirectors.length} / {registeredStudents.length}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {lecturers.length} docentes · {subjectAssignments.length} cadeiras atribuídas
+                  </p>
+                </div>
+              </div>
+
+              {/* Resumo de Diretores de Curso */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Diretores de Curso Activos ({registeredDirectors.length})
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('admin_directors')}
+                    className="text-xs font-semibold text-[#0b4b75] hover:underline cursor-pointer print:hidden"
+                  >
+                    Gerir Diretores →
+                  </button>
+                </div>
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                        <th className="py-2.5 px-3">NUIT</th>
+                        <th className="py-2.5 px-3">Nome / Título</th>
+                        <th className="py-2.5 px-3">Instituição</th>
+                        <th className="py-2.5 px-3">Curso</th>
+                        <th className="py-2.5 px-3">E-mail</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {registeredDirectors.map((d) => (
+                        <tr key={d.id}>
+                          <td className="py-2.5 px-3 font-mono font-bold text-blue-900">{d.nuit || '—'}</td>
+                          <td className="py-2.5 px-3 font-semibold text-slate-900">
+                            {d.fullName} <span className="text-slate-500 font-normal">({d.title})</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700">{d.universityAcronym}</td>
+                          <td className="py-2.5 px-3 text-slate-700">{d.courseName}</td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">{d.email}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Estudantes Registados neste Terminal */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Estudantes Registados no Terminal ({registeredStudents.length})
+                </h3>
+                {registeredStudents.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-xl">
+                    Ainda não existem contas de estudante registadas neste navegador.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                          <th className="py-2.5 px-3">Código</th>
+                          <th className="py-2.5 px-3">Nome Completo</th>
+                          <th className="py-2.5 px-3">IES</th>
+                          <th className="py-2.5 px-3">Curso</th>
+                          <th className="py-2.5 px-3">E-mail</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {registeredStudents.map((st) => (
+                          <tr key={st.studentNumber}>
+                            <td className="py-2.5 px-3 font-mono font-bold text-[#0b4b75]">
+                              {st.studentNumber}
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-900">{st.fullName}</td>
+                            <td className="py-2.5 px-3 text-slate-700">{st.universityAcronym}</td>
+                            <td className="py-2.5 px-3 text-slate-700">{st.courseName}</td>
+                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">{st.email}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 2. REGISTAR DIRETORES DO CURSO */}
+          {activeTab === 'admin_directors' && (
+            <div className="space-y-6">
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-5 h-5 text-amber-600" />
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Diretores de Curso Registados ({registeredDirectors.length})
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Autenticam-se na capa inicial utilizando o NUIT de 9 dígitos e a respectiva senha.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                        <th className="py-2.5 px-3">NUIT (Login)</th>
+                        <th className="py-2.5 px-3">Senha</th>
+                        <th className="py-2.5 px-3">Nome / Título</th>
+                        <th className="py-2.5 px-3">IES / Curso</th>
+                        <th className="py-2.5 px-3">E-mail</th>
+                        <th className="py-2.5 px-3 text-right">Acções</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {registeredDirectors.map((dir) => (
+                        <tr key={dir.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-3 font-mono font-bold text-blue-900 whitespace-nowrap">
+                            {dir.nuit || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                            {dir.password || 'admin'}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <p className="font-semibold text-slate-900">{dir.fullName}</p>
+                            <p className="text-[11px] text-slate-500">{dir.title}</p>
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700">
+                            <span className="font-semibold">{dir.universityAcronym}</span> · {dir.courseName}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">
+                            {dir.email}
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (dir.nuit) {
+                                  logoutAdmin();
+                                  await loginAsDirector(dir.nuit, dir.password);
+                                }
+                              }}
+                              className="px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-lg mr-1.5 cursor-pointer"
+                            >
+                              Entrar
+                            </button>
+                            {registeredDirectors.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => deleteDirectorByAdmin(dir.id)}
+                                className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer align-middle"
+                                title="Remover Diretor"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <form
+                onSubmit={handleRegisterDirector}
+                className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4 text-xs"
+              >
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-[#0b4b75]" />
+                  <span>Registar Novo Diretor do Curso</span>
+                </h3>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Instituição *</label>
+                    <select
+                      value={dirUniv?.id || ''}
+                      onChange={(e) => {
+                        const u = universities.find((item) => item.id === e.target.value);
+                        setDirUnivId(e.target.value);
+                        const firstFac = u?.faculties[0];
+                        setDirFacId(firstFac?.id || '');
+                        setDirCourseId(firstFac?.courses[0]?.id || '');
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    >
+                      {universities.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.acronym} — {u.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Faculdade *</label>
+                    <select
+                      value={dirFac?.id || ''}
+                      onChange={(e) => {
+                        const f = dirUniv?.faculties.find((item) => item.id === e.target.value);
+                        setDirFacId(e.target.value);
+                        setDirCourseId(f?.courses[0]?.id || '');
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    >
+                      {(dirUniv?.faculties || []).map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Curso *</label>
+                    <select
+                      value={dirCourse?.id || ''}
+                      onChange={(e) => setDirCourseId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    >
+                      {(dirFac?.courses || []).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.regime || 'Laboral'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      NUIT (9 dígitos — Login) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={9}
+                      value={dirNuit}
+                      onChange={(e) => setDirNuit(e.target.value.replace(/\D/g, '').slice(0, 9))}
+                      placeholder="Ex: 102938475"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Senha de Acesso *</label>
+                    <input
+                      type="password"
+                      required
+                      value={dirPassword}
+                      onChange={(e) => setDirPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">Nome Completo *</label>
+                    <input
+                      type="text"
+                      required
+                      value={dirFullName}
+                      onChange={(e) => setDirFullName(e.target.value)}
+                      placeholder="Ex: Prof. Doutor Armando Manuel Cossa"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Título Académico</label>
+                    <input
+                      type="text"
+                      value={dirTitle}
+                      onChange={(e) => setDirTitle(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">E-mail Institucional *</label>
+                    <input
+                      type="email"
+                      required
+                      value={dirEmail}
+                      onChange={(e) => setDirEmail(e.target.value)}
+                      placeholder="diretor@instituicao.ac.mz"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Telefone</label>
+                    <input
+                      type="text"
+                      value={dirPhone}
+                      onChange={(e) => setDirPhone(e.target.value)}
+                      placeholder="+258 84 000 0000"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Departamento</label>
+                    <input
+                      type="text"
+                      value={dirDept}
+                      onChange={(e) => setDirDept(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-2">
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-5 py-2.5 font-bold text-white bg-[#0b4b75] hover:bg-[#083858] rounded-xl cursor-pointer shadow-xs"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Registar Diretor de Curso</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* 3. REGISTAR INSTITUIÇÕES & FACULDADES */}
+          {activeTab === 'admin_institutions' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* Formulário de Nova Instituição */}
+                <form
+                  onSubmit={handleCreateInstitution}
+                  className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4 text-xs"
+                >
+                  <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Building2 className="w-4 h-4 text-[#0b4b75]" />
+                    <span>Registar Nova Instituição (IES)</span>
+                  </h2>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Nome da Instituição *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={newUnivName}
+                        onChange={(e) => setNewUnivName(e.target.value)}
+                        placeholder="Ex: Instituto Superior Politécnico de Tete"
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Sigla *</label>
+                      <input
+                        type="text"
+                        required
+                        value={newUnivAcronym}
+                        onChange={(e) => setNewUnivAcronym(e.target.value.toUpperCase())}
+                        placeholder="ISPT"
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono uppercase"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Província</label>
+                      <select
+                        value={newUnivProvId}
+                        onChange={(e) => {
+                          const p = MOZAMBIQUE_PROVINCES_DISTRICTS.find(
+                            (x) => x.id === e.target.value
+                          );
+                          setNewUnivProvId(e.target.value);
+                          setNewUnivDistId(p?.districts[0]?.id || '');
+                        }}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                      >
+                        {MOZAMBIQUE_PROVINCES_DISTRICTS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Distrito</label>
+                      <select
+                        value={newUnivDistId}
+                        onChange={(e) => setNewUnivDistId(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                      >
+                        {(selectedInstProvince?.districts || []).map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Emblema / Logótipo da Instituição (opcional)
+                    </label>
+                    <div className="flex items-center gap-3">
+                      {newUnivLogoUrl && (
+                        <img
+                          src={newUnivLogoUrl}
+                          alt="Logótipo"
+                          className="w-10 h-10 rounded-lg border border-slate-200 object-contain bg-white"
+                        />
+                      )}
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer font-semibold text-slate-700">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Carregar Imagem</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          onChange={handleUploadInstLogo}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={creatingUniv}
+                    className="w-full py-2.5 px-4 font-bold text-white bg-[#0b4b75] hover:bg-[#083858] rounded-xl cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{creatingUniv ? 'A registar...' : 'Registar Instituição'}</span>
+                  </button>
+                </form>
+
+                {/* Formulário de Nova Faculdade */}
+                <form
+                  onSubmit={handleCreateFaculty}
+                  className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4 text-xs flex flex-col justify-between"
+                >
+                  <div className="space-y-4">
+                    <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <Layers className="w-4 h-4 text-indigo-700" />
+                      <span>Adicionar Faculdade / Escola Orgânica</span>
+                    </h2>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Instituição de Ensino Superior *
+                      </label>
+                      <select
+                        value={facTargetUnivId}
+                        onChange={(e) => setFacTargetUnivId(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                      >
+                        {universities.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.acronym} — {u.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Nome da Faculdade / Escola *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={newFacName}
+                        onChange={(e) => setNewFacName(e.target.value)}
+                        placeholder="Ex: Faculdade de Engenharias e Tecnologias"
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={creatingFac}
+                    className="w-full py-2.5 px-4 font-bold text-white bg-indigo-700 hover:bg-indigo-800 rounded-xl cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{creatingFac ? 'A adicionar...' : 'Adicionar Faculdade'}</span>
+                  </button>
+                </form>
+              </div>
+
+              {/* Lista de Instituições Registadas */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Instituições Registadas ({filteredUniversities.length})
+                  </h3>
+                  <div className="relative w-full sm:w-72">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={instSearch}
+                      onChange={(e) => setInstSearch(e.target.value)}
+                      placeholder="Pesquisar instituição ou sigla..."
+                      className="w-full pl-9 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div className="border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                        <th className="py-2.5 px-3">Sigla</th>
+                        <th className="py-2.5 px-3">Instituição</th>
+                        <th className="py-2.5 px-3">Faculdades</th>
+                        <th className="py-2.5 px-3">Cursos</th>
+                        <th className="py-2.5 px-3 text-right">Acção</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredUniversities.map((u) => {
+                        const courseCount = u.faculties.reduce(
+                          (acc, f) => acc + f.courses.length,
+                          0
+                        );
+                        return (
+                          <tr key={u.id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-3 font-mono font-bold text-[#0b4b75] whitespace-nowrap">
+                              {u.acronym}
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-900">{u.name}</td>
+                            <td className="py-2.5 px-3 text-slate-700">{u.faculties.length}</td>
+                            <td className="py-2.5 px-3 text-slate-700">{courseCount}</td>
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCourseTargetUnivId(u.id);
+                                  setCourseTargetFacId(u.faculties[0]?.id || '');
+                                  setActiveTab('admin_courses');
+                                }}
+                                className="px-2.5 py-1 text-[11px] font-semibold text-[#0b4b75] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                              >
+                                Gerir Cursos
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4. REGISTAR CURSOS */}
+          {activeTab === 'admin_courses' && (
+            <div className="space-y-6">
+              <form
+                onSubmit={handleCreateCourse}
+                className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4 text-xs"
+              >
+                <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <GraduationCap className="w-4 h-4 text-[#0b4b75]" />
+                  <span>Registar Novo Curso</span>
+                </h2>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Instituição *</label>
+                    <select
+                      value={courseTargetUniv?.id || ''}
+                      onChange={(e) => {
+                        const u = universities.find((x) => x.id === e.target.value);
+                        setCourseTargetUnivId(e.target.value);
+                        setCourseTargetFacId(u?.faculties[0]?.id || '');
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    >
+                      {universities.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.acronym} — {u.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Faculdade *</label>
+                    <select
+                      value={courseTargetFacId}
+                      onChange={(e) => setCourseTargetFacId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    >
+                      {(courseTargetUniv?.faculties || []).map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-3.5">
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Nome do Curso *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newCourseName}
+                      onChange={(e) => setNewCourseName(e.target.value)}
+                      placeholder="Ex: Licenciatura em Engenharia Informática"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Grau Académico</label>
+                    <select
+                      value={newCourseDegree}
+                      onChange={(e) => setNewCourseDegree(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    >
+                      <option value="Licenciatura">Licenciatura</option>
+                      <option value="Bacharelato">Bacharelato</option>
+                      <option value="Mestrado">Mestrado</option>
+                      <option value="Doutoramento">Doutoramento</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Regime</label>
+                    <select
+                      value={newCourseRegime}
+                      onChange={(e) => setNewCourseRegime(e.target.value as StudyRegime)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    >
+                      <option value="Laboral">Laboral</option>
+                      <option value="Pós-laboral">Pós-laboral</option>
+                      <option value="EAD">EAD</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Anos</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={8}
+                        value={newCourseYears}
+                        onChange={(e) => {
+                          const y = Math.max(1, Number(e.target.value) || 4);
+                          setNewCourseYears(y);
+                          setNewCourseSemesters(y * 2);
+                        }}
+                        className="w-full px-2.5 py-2 border border-slate-200 rounded-lg font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Sem.</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={16}
+                        value={newCourseSemesters}
+                        onChange={(e) => setNewCourseSemesters(Math.max(1, Number(e.target.value) || 8))}
+                        className="w-full px-2.5 py-2 border border-slate-200 rounded-lg font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={creatingCourse}
+                    className="inline-flex items-center gap-1.5 px-5 py-2.5 font-bold text-white bg-[#0b4b75] hover:bg-[#083858] rounded-xl cursor-pointer disabled:opacity-60 shadow-xs"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{creatingCourse ? 'A registar...' : 'Registar Curso'}</span>
+                  </button>
+                </div>
+              </form>
+
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Cursos do Catálogo ({filteredCourses.length})
+                  </h3>
+                  <div className="relative w-full sm:w-72">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={courseSearch}
+                      onChange={(e) => setCourseSearch(e.target.value)}
+                      placeholder="Pesquisar curso ou instituição..."
+                      className="w-full pl-9 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                </div>
+
+                <div className="border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                        <th className="py-2.5 px-3">IES</th>
+                        <th className="py-2.5 px-3">Faculdade</th>
+                        <th className="py-2.5 px-3">Curso</th>
+                        <th className="py-2.5 px-3">Regime / Duração</th>
+                        <th className="py-2.5 px-3">Plano</th>
+                        <th className="py-2.5 px-3 text-right">Acção</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredCourses.map((c) => {
+                        const customPlan = getCourseCurriculumPlan(c.id, c.name);
+                        return (
+                          <tr key={c.id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-3 font-mono font-bold text-[#0b4b75]">
+                              {c.universityAcronym}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-600">{c.facultyName}</td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-900">
+                              {c.name}{' '}
+                              <span className="text-[11px] text-slate-500 font-normal">
+                                ({c.academicDegree})
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">
+                              {c.regime || 'Laboral'} · {c.durationYears}a ({c.totalSemesters}s)
+                            </td>
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              {customPlan ? (
+                                <span className="px-2 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded font-semibold text-[10px]">
+                                  {customPlan.courses.length} cadeiras
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">Modelo / Padrão</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPlanTargetUnivId(c.universityId);
+                                  setPlanTargetFacId(c.facultyId);
+                                  setPlanTargetCourseId(c.id);
+                                  setActiveTab('admin_curriculum');
+                                }}
+                                className="px-2.5 py-1 text-[11px] font-semibold text-[#0b4b75] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                              >
+                                Carregar Plano
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 5. CARREGAR PLANO DO CURSO */}
+          {activeTab === 'admin_curriculum' && (
+            <div className="space-y-6">
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                      <BookOpen className="w-5 h-5 text-[#0b4b75]" />
+                      <span>Carregar Plano Curricular do Curso</span>
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Os planos carregados aqui são atribuídos automaticamente aos estudantes que se inscreverem no curso seleccionado.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleDownloadCsvTemplate}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg font-semibold text-slate-700 cursor-pointer self-start"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+                    <span>Descarregar Modelo CSV</span>
+                  </button>
+                </div>
+
+                {/* Selector de IES -> Faculdade -> Curso */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-2 border-t border-slate-100">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Instituição *</label>
+                    <select
+                      value={planTargetUniv?.id || ''}
+                      onChange={(e) => {
+                        const u = universities.find((x) => x.id === e.target.value);
+                        setPlanTargetUnivId(e.target.value);
+                        const f = u?.faculties[0];
+                        setPlanTargetFacId(f?.id || '');
+                        setPlanTargetCourseId(f?.courses[0]?.id || '');
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    >
+                      {universities.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.acronym} — {u.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Faculdade *</label>
+                    <select
+                      value={planTargetFac?.id || ''}
+                      onChange={(e) => {
+                        const f = planTargetUniv?.faculties.find((x) => x.id === e.target.value);
+                        setPlanTargetFacId(e.target.value);
+                        setPlanTargetCourseId(f?.courses[0]?.id || '');
+                      }}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    >
+                      {(planTargetUniv?.faculties || []).map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Curso *</label>
+                    <select
+                      value={planTargetCourse?.id || ''}
+                      onChange={(e) => setPlanTargetCourseId(e.target.value)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    >
+                      {(planTargetFac?.courses || []).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} ({c.regime || 'Laboral'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Acções Rápidas de Importação */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+                  <div className="p-4 bg-blue-50/60 border border-blue-200 rounded-xl space-y-2.5">
+                    <p className="font-bold text-slate-900 flex items-center gap-1.5">
+                      <FileText className="w-4 h-4 text-[#0b4b75]" />
+                      <span>Importar de Ficheiro (CSV, TXT, PDF ou Imagem)</span>
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      Carregue um ficheiro CSV (`Código;Nome;Semestre;Créditos;Horas;Tipo`) ou documento PDF oficial para preencher o plano curricular.
+                    </p>
+                    <label className="inline-flex items-center gap-2 px-4 py-2 bg-[#0b4b75] hover:bg-[#083858] text-white font-bold rounded-lg cursor-pointer shadow-xs">
+                      <Upload className="w-4 h-4" />
+                      <span>
+                        {uploadingPlanFile ? 'A processar ficheiro...' : 'Carregar Plano (Ficheiro)'}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".csv,.txt,.pdf,image/png,image/jpeg"
+                        disabled={uploadingPlanFile || !planTargetCourse}
+                        onChange={handleUploadPlanFile}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+                    <p className="font-bold text-slate-900">
+                      Aplicar Modelo Curricular de Referência
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      Inicialize rapidamente o curso seleccionado com um modelo completo e personalize as cadeiras abaixo.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleApplyTemplateToPlan('informatica_aplicada')}
+                        className="px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg font-semibold text-slate-800 cursor-pointer"
+                      >
+                        Informática Aplicada
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleApplyTemplateToPlan('informatica')}
+                        className="px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg font-semibold text-slate-800 cursor-pointer"
+                      >
+                        Eng. Informática
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleApplyTemplateToPlan('gestao')}
+                        className="px-3 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg font-semibold text-slate-800 cursor-pointer"
+                      >
+                        Gestão & Economia
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Adicionar Cadeira Manualmente ao Plano */}
+              <form
+                onSubmit={handleAddSubjectToPlan}
+                className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-4 text-xs"
+              >
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Plus className="w-4 h-4 text-[#0b4b75]" />
+                  <span>Adicionar Disciplina ao Plano ({planTargetCourse?.name || '—'})</span>
+                </h3>
+
+                <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Código *</label>
+                    <input
+                      type="text"
+                      required
+                      value={subjCode}
+                      onChange={(e) => setSubjCode(e.target.value.toUpperCase())}
+                      placeholder="INF101"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono uppercase"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Nome da Disciplina *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={subjName}
+                      onChange={(e) => setSubjName(e.target.value)}
+                      placeholder="Ex: Estrutura de Dados e Algoritmos"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Semestre</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={subjSemester}
+                      onChange={(e) => setSubjSemester(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Créditos</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={subjCredits}
+                      onChange={(e) => setSubjCredits(Math.max(1, Number(e.target.value) || 5))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Horas</label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={400}
+                      value={subjHours}
+                      onChange={(e) => setSubjHours(Math.max(10, Number(e.target.value) || 60))}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Tipo</label>
+                    <select
+                      value={subjType}
+                      onChange={(e) => setSubjType(e.target.value as CourseType)}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                    >
+                      <option value="Nuclear">Nuclear</option>
+                      <option value="Obrigatória">Obrigatória</option>
+                      <option value="Optativa">Optativa</option>
+                      <option value="Complementar">Complementar</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      Pré-requisitos (separados por vírgula)
+                    </label>
+                    <input
+                      type="text"
+                      value={subjPrereqs}
+                      onChange={(e) => setSubjPrereqs(e.target.value)}
+                      placeholder="Ex: Matemática I"
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="py-2 px-4 font-bold text-white bg-[#0b4b75] hover:bg-[#083858] rounded-xl cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Adicionar Cadeira</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Tabela de Disciplinas do Plano Curricular */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Disciplinas do Plano ({effectiveCourseSubjects.length} cadeiras · {totalPlanCredits} créditos)
+                    </h3>
+                    {activeCoursePlan?.sourceFileName && (
+                      <p className="text-[11px] text-emerald-700 font-medium">
+                        Origem guardada: {activeCoursePlan.sourceFileName}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {effectiveCourseSubjects.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-6 text-center border border-dashed border-slate-200 rounded-xl">
+                    Este curso ainda não possui plano curricular carregado. Importe um ficheiro CSV/PDF, aplique um modelo ou adicione cadeiras acima.
+                  </p>
+                ) : (
+                  <div className="border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                          <th className="py-2.5 px-3">Sem.</th>
+                          <th className="py-2.5 px-3">Código</th>
+                          <th className="py-2.5 px-3">Disciplina</th>
+                          <th className="py-2.5 px-3">Tipo</th>
+                          <th className="py-2.5 px-3">Créd. / Horas</th>
+                          <th className="py-2.5 px-3 text-right">Remover</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {effectiveCourseSubjects.map((s) => (
+                          <tr key={`${s.semesterNumber}_${s.code}`} className="hover:bg-slate-50">
+                            <td className="py-2 px-3 font-mono font-bold text-[#0b4b75]">
+                              {s.semesterNumber}º
+                            </td>
+                            <td className="py-2 px-3 font-mono font-semibold text-slate-800">
+                              {s.code}
+                            </td>
+                            <td className="py-2 px-3 font-medium text-slate-900">{s.name}</td>
+                            <td className="py-2 px-3 text-slate-600">{s.courseType}</td>
+                            <td className="py-2 px-3 font-mono text-slate-700">
+                              {s.credits} cr · {s.workloadHours}h
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleRemoveSubjectFromPlan(s.code, s.semesterNumber)
+                                }
+                                className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                title="Remover disciplina"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 6. DIRECTÓRIO IES DE MOÇAMBIQUE */}
+          {activeTab === 'admin_ies_directory' && <MozambiqueIesDirectoryPanel asPage />}
+        </main>
+      </div>
+    </div>
+  );
+}

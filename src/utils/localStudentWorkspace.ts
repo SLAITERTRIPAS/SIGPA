@@ -87,6 +87,66 @@ export function saveLocalWorkspace(uid: string, data: Omit<LocalStudentWorkspace
   }
 }
 
+export function findLocalWorkspaceByStudentNumber(
+  studentNumber: string
+): { uid: string; workspace: LocalStudentWorkspace } | null {
+  const norm = studentNumber.trim().toUpperCase();
+  const compact = norm.replace(/[^A-Z0-9]/g, '');
+  if (!norm) return null;
+
+  const directUid = makeLocalStudentUid(norm);
+  const directWs = loadLocalWorkspace(directUid);
+  if (directWs?.profile) {
+    return { uid: directUid, workspace: directWs };
+  }
+
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(WORKSPACE_PREFIX)) continue;
+      const uid = key.slice(WORKSPACE_PREFIX.length);
+      const ws = loadLocalWorkspace(uid);
+      if (!ws?.profile?.studentNumber) continue;
+      const wsNum = ws.profile.studentNumber.trim().toUpperCase();
+      const wsCompact = wsNum.replace(/[^A-Z0-9]/g, '');
+      if (wsNum === norm || (compact && wsCompact === compact)) {
+        return { uid, workspace: ws };
+      }
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return null;
+}
+
+export function updateLocalWorkspacePasswordHash(studentNumber: string, passwordHash: string): void {
+  const norm = studentNumber.trim().toUpperCase();
+  const compact = norm.replace(/[^A-Z0-9]/g, '');
+  if (!norm || !passwordHash) return;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(WORKSPACE_PREFIX)) continue;
+      const uid = key.slice(WORKSPACE_PREFIX.length);
+      const ws = loadLocalWorkspace(uid);
+      if (!ws?.profile?.studentNumber) continue;
+      const wsNum = ws.profile.studentNumber.trim().toUpperCase();
+      const wsCompact = wsNum.replace(/[^A-Z0-9]/g, '');
+      if (wsNum === norm || (compact && wsCompact === compact)) {
+        saveLocalWorkspace(uid, {
+          ...ws,
+          profile: {
+            ...ws.profile,
+            passwordHash,
+          },
+        });
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function loadCustomUniversitiesLocal(): CatalogUniversity[] {
   try {
     const raw = localStorage.getItem(CUSTOM_UNIVS_KEY);
@@ -101,6 +161,46 @@ export function loadCustomUniversitiesLocal(): CatalogUniversity[] {
 export function saveCustomUniversitiesLocal(list: CatalogUniversity[]): void {
   try {
     localStorage.setItem(CUSTOM_UNIVS_KEY, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+}
+
+export interface StoredCoursePlanItem {
+  code: string;
+  name: string;
+  semesterNumber: number;
+  credits: number;
+  workloadHours: number;
+  courseType: 'Obrigatória' | 'Optativa' | 'Nuclear' | 'Complementar';
+  prerequisites: string[];
+}
+
+export interface StoredCoursePlan {
+  courseKey: string;
+  courseName: string;
+  universityAcronym?: string;
+  sourceFileName?: string;
+  updatedAt: string;
+  courses: StoredCoursePlanItem[];
+}
+
+const CUSTOM_COURSE_PLANS_KEY = 'sigpa_custom_course_plans_v1';
+
+export function loadCustomCoursePlansLocal(): Record<string, StoredCoursePlan> {
+  try {
+    const raw = localStorage.getItem(CUSTOM_COURSE_PLANS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, StoredCoursePlan>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveCustomCoursePlansLocal(plans: Record<string, StoredCoursePlan>): void {
+  try {
+    localStorage.setItem(CUSTOM_COURSE_PLANS_KEY, JSON.stringify(plans));
   } catch {
     // ignore
   }

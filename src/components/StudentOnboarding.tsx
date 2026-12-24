@@ -44,6 +44,7 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
     setIsRegisteringProfile,
     awaitingRegistrationConfirm,
     setAwaitingRegistrationConfirm,
+    getCourseCurriculumPlan,
     logout,
   } = useAcademic();
 
@@ -156,9 +157,17 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
     }
   }, [selectedCourse]);
 
-  // Checagem se o curso já possui plano curricular registado no sistema
+  // Checagem se o curso já possui plano curricular registado no sistema (pelo Admin ou modelo base)
   const matchedCurriculum = useMemo(() => {
     if (!selectedCourse?.name) return null;
+    const adminPlan = getCourseCurriculumPlan(selectedCourse.id, selectedCourse.name);
+    if (adminPlan && adminPlan.courses.length > 0) {
+      return {
+        key: adminPlan.courseKey,
+        title: `Plano Oficial Carregado — ${adminPlan.courseName}`,
+        courseCount: adminPlan.courses.length,
+      };
+    }
     const norm = selectedCourse.name
       .toLowerCase()
       .normalize('NFD')
@@ -195,7 +204,7 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
       };
     }
     return null;
-  }, [selectedCourse?.name]);
+  }, [selectedCourse?.id, selectedCourse?.name, getCourseCurriculumPlan]);
 
   const [curriculumPlanFile, setCurriculumPlanFile] = useState<{
     name: string;
@@ -613,7 +622,13 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
       <header className="bg-white border-b border-slate-200">
         <div className="max-w-5xl mx-auto px-6 py-4 flex items-center justify-between gap-8">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-            <GraduationCap className="w-5 h-5 text-blue-900" />
+            <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 p-0.5 flex items-center justify-center shrink-0 overflow-hidden">
+              <img
+                src="/assets/aistudio/image_c8e2a82d.png"
+                alt="SIGPA"
+                className="w-full h-full object-contain"
+              />
+            </div>
             <span className="text-lg font-semibold text-slate-900">SIGPA · Percurso Académico</span>
           </div>
           <div className="flex items-center gap-4">

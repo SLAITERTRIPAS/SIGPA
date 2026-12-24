@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { GraduationCap, Lock, UserPlus } from 'lucide-react';
+import { Lock, UserPlus } from 'lucide-react';
 import { useAcademic } from '../context/AcademicContext';
 import { formatAuthError, getLastUsedStudentNumber } from '../utils/studentAuth';
 import { MfaResetModal } from './MfaResetModal';
-import { DirectorOnboardingModal } from './DirectorOnboardingModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { StudentOnboarding } from './StudentOnboarding';
+import { SYSTEM_ADMIN_PROFILE } from '../data/defaultDirectorData';
 
 export function LoginScreen() {
   const {
@@ -15,6 +15,7 @@ export function LoginScreen() {
     signInWithGoogle,
     loginWithStudentCredentials,
     loginAsDirector,
+    loginAsAdmin,
   } = useAcademic();
 
   const [identifier, setIdentifier] = useState(
@@ -28,7 +29,6 @@ export function LoginScreen() {
 
   const [showMfaModal, setShowMfaModal] = useState(false);
   const [showFullCreateAccount, setShowFullCreateAccount] = useState(false);
-  const [showAdminModal, setShowAdminModal] = useState(false);
 
   if (showFullCreateAccount) {
     return (
@@ -46,12 +46,16 @@ export function LoginScreen() {
   const displayedError = error || authError;
 
   const compactIdentifier = identifier.trim().replace(/\s+/g, '');
-  const detectedType =
-    compactIdentifier.toLowerCase() === 'admin'
-      ? 'admin'
-      : /^\d{9}$/.test(compactIdentifier)
-        ? 'nuit'
-        : null;
+  const isAdminIdentifier =
+    compactIdentifier === SYSTEM_ADMIN_PROFILE.nuit ||
+    compactIdentifier.toLowerCase() === 'admin' ||
+    identifier.trim().toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase();
+
+  const detectedType = isAdminIdentifier
+    ? 'admin'
+    : /^\d{9}$/.test(compactIdentifier)
+      ? 'nuit'
+      : null;
 
   const handleUnifiedLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,14 +71,22 @@ export function LoginScreen() {
       return;
     }
 
-    // 1. Acesso de Administrador para registar Diretores de Curso
-    if (compactId.toLowerCase() === 'admin') {
-      if (!password.trim() || password.trim() === 'admin') {
-        setShowAdminModal(true);
+    // 1. Acesso de Administrador do Sistema (por NUIT 108164611, E-mail ou 'admin')
+    const matchesAdminByCodeOrNuit =
+      compactId === SYSTEM_ADMIN_PROFILE.nuit || compactId.toLowerCase() === 'admin';
+    const matchesAdminByEmailAndPwd =
+      cleanId.toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase() &&
+      password.trim() === SYSTEM_ADMIN_PROFILE.password;
+
+    if (matchesAdminByCodeOrNuit || matchesAdminByEmailAndPwd) {
+      const okAdmin = loginAsAdmin(cleanId, password);
+      if (okAdmin) {
         setPassword('');
         return;
       }
-      setError('Senha de administrador incorrecta.');
+      setError(
+        `Senha de administrador incorrecta para ${SYSTEM_ADMIN_PROFILE.fullName} (NUIT: ${SYSTEM_ADMIN_PROFILE.nuit}).`
+      );
       return;
     }
 
@@ -85,30 +97,25 @@ export function LoginScreen() {
 
     setLoading(true);
     try {
-      // 2. Detecção automática por NUIT (9 dígitos numéricos) -> Docente / Diretor do Curso
+      // 2. Detecção automática por NUIT (9 dígitos numéricos) -> Docente / Diretor do Curso (com fallback para Estudante)
       if (/^\d{9}$/.test(compactId)) {
-        const ok = await loginAsDirector(compactId, password);
-        if (!ok) {
+        const okDirector = await loginAsDirector(compactId, password);
+        if (okDirector) return;
+
+        const okStudent = await loginWithStudentCredentials(cleanId, password);
+        if (!okStudent) {
           setError(
-            'NUIT não registado pelo Administrador ou senha incorrecta.'
+            'NUIT de Diretor ou Código de Estudante não encontrado, ou senha incorrecta.'
           );
         }
         return;
       }
 
-      // 3. Apenas dígitos com tamanho inválido para NUIT
-      if (/^\d+$/.test(compactId)) {
-        setError(
-          'Para acesso como Docente / Diretor do Curso, introduza um NUIT válido de 9 dígitos.'
-        );
-        return;
-      }
-
-      // 4. Código do Estudante (ex: 11.0588.2021) ou E-mail
+      // 3. Código do Estudante (numérico ou alfanumérico, ex: 20260419 ou 11.0588.2021), E-mail ou Telefone
       const success = await loginWithStudentCredentials(cleanId, password);
       if (!success) {
         setError(
-          'Conta não encontrada ou senha incorrecta. Verifique os dados ou clique em "Criar Conta" abaixo para efectuar o seu registo.'
+          'Conta não encontrada neste navegador para o identificador indicado. Confirme o Código de Estudante / E-mail ou clique em "Criar Conta de Estudante" abaixo para efectuar o seu registo.'
         );
       }
     } catch (err) {
@@ -154,13 +161,17 @@ export function LoginScreen() {
               Sistema Inteligente de Gestão do Percurso Académico
             </h1>
 
-            {/* Identificador neutro do sistema */}
-            <div className="mt-5 mb-6 flex flex-col items-center gap-2">
-              <div className="w-14 h-14 rounded-full bg-[#e9f0fd] border border-[#cbd5e4] flex items-center justify-center text-[#0b4b75]">
-                <GraduationCap className="w-7 h-7" />
+            {/* Logotipo oficial do sistema */}
+            <div className="mt-4 mb-5 flex flex-col items-center gap-2">
+              <div className="w-36 h-36 rounded-2xl bg-white border border-[#d6deeb] shadow-xs p-2 flex items-center justify-center overflow-hidden">
+                <img
+                  src="/assets/aistudio/image_c8e2a82d.png"
+                  alt="SIGPA — Sistema Inteligente de Gestão do Percurso Académico"
+                  className="w-full h-full object-contain"
+                />
               </div>
               <p className="text-[11px] font-medium uppercase tracking-wider text-[#64748b]">
-                SIGPA · Acesso Multi-Institucional
+                Acesso Multi-Institucional
               </p>
             </div>
 
@@ -199,7 +210,7 @@ export function LoginScreen() {
                 )}
                 {detectedType === 'admin' && (
                   <p className="mt-1 text-[11px] font-semibold text-amber-800 text-right">
-                    Administrador · Gestão de Diretores
+                    Administrador: {SYSTEM_ADMIN_PROFILE.fullName} · NUIT: {SYSTEM_ADMIN_PROFILE.nuit}
                   </p>
                 )}
               </div>
@@ -295,12 +306,31 @@ export function LoginScreen() {
             </p>
             <button
               type="button"
-              onClick={() => setShowAdminModal(true)}
-              title="Administração do Sistema — Registo de Diretores de Curso"
-              className="mt-0.5 text-[12px] text-[#666666] hover:text-[#0b4b75] cursor-pointer"
+              onClick={() => {
+                setError(null);
+                setIdentifier(SYSTEM_ADMIN_PROFILE.nuit);
+                setPassword('');
+                setNotice(
+                  `Administrador seleccionado (${SYSTEM_ADMIN_PROFILE.fullName}). Introduza a senha e clique em "Autenticar".`
+                );
+              }}
+              title="Administração do Sistema — Consola SIGPA"
+              className="mt-0.5 text-[12px] text-[#666666] hover:text-[#0b4b75] cursor-pointer block mx-auto"
             >
-              © <span className="font-bold">SIGPA</span>
+              © <span className="font-bold">SIGPA</span> · Administração do Sistema
             </button>
+            <div className="text-[11px] text-[#64748b] font-mono space-y-0.5 leading-snug">
+              <p>
+                Admin: <strong className="text-[#0b4b75]">{SYSTEM_ADMIN_PROFILE.fullName}</strong> · NUIT:{' '}
+                <strong className="text-[#0b4b75]">{SYSTEM_ADMIN_PROFILE.nuit}</strong> / Senha:{' '}
+                <strong className="text-[#0b4b75]">{SYSTEM_ADMIN_PROFILE.password}</strong>
+              </p>
+              <p>
+                E-mail: <strong className="text-[#0b4b75]">{SYSTEM_ADMIN_PROFILE.email}</strong> · Diretor NUIT:{' '}
+                <strong className="text-[#0b4b75]">102938475</strong> / Senha:{' '}
+                <strong className="text-[#0b4b75]">admin</strong>
+              </p>
+            </div>
           </div>
         </div>
       </div>
@@ -318,12 +348,6 @@ export function LoginScreen() {
             setPassword('');
           }
         }}
-      />
-
-      {/* Modal do Administrador para Registar Diretores de Curso por NUIT */}
-      <DirectorOnboardingModal
-        isOpen={showAdminModal}
-        onClose={() => setShowAdminModal(false)}
       />
     </div>
   );

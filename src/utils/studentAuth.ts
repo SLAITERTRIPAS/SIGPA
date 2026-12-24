@@ -64,13 +64,27 @@ export function saveStudentCredential(record: StudentCredentialRecord): void {
 }
 
 /**
- * Retrieves a student credential record by student code.
+ * Normalizes a student code by removing spaces, dots, hyphens, and slashes for tolerant lookup.
+ */
+export function normalizeCompactCode(code: string): string {
+  return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+/**
+ * Retrieves a student credential record by student code (exact or compact).
  */
 export function getStudentCredential(studentNumber: string): StudentCredentialRecord | null {
   try {
     const registry = listRegisteredStudents();
     const normalized = studentNumber.trim().toUpperCase();
-    return registry.find((r) => r.studentNumber.trim().toUpperCase() === normalized) || null;
+    const compact = normalizeCompactCode(studentNumber);
+    return (
+      registry.find((r) => r.studentNumber.trim().toUpperCase() === normalized) ||
+      (compact
+        ? registry.find((r) => normalizeCompactCode(r.studentNumber || '') === compact)
+        : undefined) ||
+      null
+    );
   } catch {
     return null;
   }
@@ -84,16 +98,19 @@ export function findStudentCredentialByIdentifier(
 ): StudentCredentialRecord | null {
   const norm = identifier.trim().toLowerCase();
   if (!norm) return null;
+  const compact = normalizeCompactCode(identifier);
   const digitsOnly = norm.replace(/\D/g, '');
   const registry = listRegisteredStudents();
 
   return (
     registry.find((r) => {
       const rNum = (r.studentNumber || '').trim().toLowerCase();
+      const rCompact = normalizeCompactCode(r.studentNumber || '');
       const rEmail = (r.email || '').trim().toLowerCase();
       const rPhoneDigits = (r.phone || '').replace(/\D/g, '');
 
       if (rNum === norm) return true;
+      if (compact && compact.length >= 4 && rCompact === compact) return true;
       if (rEmail && rEmail === norm) return true;
       if (
         digitsOnly.length >= 6 &&
