@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Edit3,
@@ -9,6 +9,7 @@ import {
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { useAcademic } from '../context/AcademicContext';
+import { usePdfPrint } from '../context/PdfPrintContext';
 import {
   MOZAMBIQUE_IES_CANONICAL,
   MOZAMBIQUE_IES_PROVINCE_ORDER,
@@ -164,7 +165,7 @@ export function MemoriaDescritivaView() {
         directorProfile.department ||
         'Departamento de Informática e Tecnologias de Informação',
       title:
-        'Sistema Inteligente de Gestão do Percurso Académico (SIGPA): Modelo Multi-Institucional para o Ensino Superior em Moçambique',
+        'Sistema de Gestão do Percurso Académico (SIGPA): Modelo Multi-Institucional para o Ensino Superior em Moçambique',
       scientificArea:
         'Ciências Exactas e Engenharia · Engenharia de Software e Sistemas de Informação Educacionais',
       principalInvestigator:
@@ -342,6 +343,9 @@ export function MemoriaDescritivaView() {
     }, 50);
   };
 
+  const { openPdfFromElement } = usePdfPrint();
+  const printableRef = useRef<HTMLDivElement | null>(null);
+
   return (
     <div className="space-y-5">
       {/* Control Toolbar (hidden when printing) */}
@@ -374,7 +378,13 @@ export function MemoriaDescritivaView() {
               type="button"
               onClick={() => {
                 setActiveFilter('all');
-                setTimeout(() => window.print(), 120);
+                setTimeout(() => {
+                  openPdfFromElement(printableRef.current, {
+                    title: 'Memória Descritiva do Projecto de Pesquisa Científica — SIGPA',
+                    fileName: 'memoria_descritiva_sigpa.pdf',
+                    justifyText: true,
+                  });
+                }, 150);
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#163178] hover:bg-[#10255d] rounded-lg cursor-pointer"
             >
@@ -537,7 +547,10 @@ export function MemoriaDescritivaView() {
       </div>
 
       {/* Desk surface displaying physically separated A4 paper pages */}
-      <div className="a4-desk bg-slate-200/80 border border-slate-300 rounded-xl p-4 sm:p-8 flex flex-col items-center gap-8">
+      <div
+        ref={printableRef}
+        className="a4-desk bg-slate-200/80 border border-slate-300 rounded-xl p-4 sm:p-8 flex flex-col items-center gap-8 printable-document"
+      >
         {/* ==================== CAPA (SEM NUMERAÇÃO, FORA DO ÍNDICE) ==================== */}
         {show('pre_textuais') && (
           <A4Page sheetId="memoria-cover-1" runningTitle={runningTitle} footerText={footerText} hideNumber>
@@ -653,7 +666,7 @@ export function MemoriaDescritivaView() {
               No quotidiano das Instituições de Ensino Superior (IES) moçambicanas, acompanhar o percurso académico torna-se difícil quando fichas de inscrição, declarações de notas e horários se encontram dispersos ou temporariamente inacessíveis por pendências administrativas. Consequentemente, muitos estudantes só descobrem na recta final do curso a ausência de classificações lançadas ou cadeiras em atraso por regularizar.
             </p>
             <p>
-              Para responder a este desafio, desenvolveu-se o <em>Sistema Inteligente de Gestão do Percurso Académico (SIGPA)</em>. A entrada unificada separa automaticamente o acesso do estudante (código ou conta Google com recuperação multifactor) do docente ou director de curso (NUIT de 9 dígitos). O motor calcula médias ponderadas (40% frequência e 60% exame; 100% exame em cadeiras em atraso), emite alertas preventivos automáticos, disponibiliza o Chat do Curso por disciplina e gera horários sem conflitos nos regimes Laboral, Pós-laboral e EAD, marcando a recorrência exactamente 15 dias após o exame normal.
+              Para responder a este desafio, desenvolveu-se o <em>Sistema de Gestão do Percurso Académico (SIGPA)</em>. A entrada unificada separa automaticamente o acesso do estudante (código ou conta Google com recuperação multifactor) do docente ou director de curso (NUIT de 9 dígitos). O motor calcula médias ponderadas (40% frequência e 60% exame; 100% exame em cadeiras em atraso), emite alertas preventivos automáticos, disponibiliza o Chat do Curso por disciplina e gera horários sem conflitos nos regimes Laboral, Pós-laboral e EAD, marcando a recorrência exactamente 15 dias após o exame normal.
             </p>
             <p>
               Metodologicamente, seguiu-se o <em>Design Science Research</em> com codificação das regras RG01–RG16 em React, TypeScript, Express e Firebase Firestore, leitura documental assistida no servidor com fallback multi-modelo e revisão humana, abrangendo {iesStats.canonical} IES canónicas ({iesStats.units} unidades em {iesStats.provinces} províncias) e empacotamento PWA offline.
@@ -678,7 +691,7 @@ export function MemoriaDescritivaView() {
               In daily academic administration across higher education institutions (HEIs) in Mozambique, tracking student progression becomes fragile when enrolment slips, grade transcripts, and timetables remain scattered or temporarily restricted due to financial holds. Consequently, students frequently reach their final year before noticing unrecorded grades or unresolved backlog courses.
             </p>
             <p>
-              Addressing this gap, this project designs and implements the <em>Intelligent Academic Path Management System (SIGPA)</em>. A unified entry screen enforces role isolation between students (student code or Google account with multi-factor recovery) and lecturers or course directors (9-digit NUIT). The engine calculates weighted averages (40% coursework + 60% exam; 100% exam for backlog courses), raises automatic preventive alerts, supports a per-subject Course Chat, and produces conflict-free schedules across regular, backlog, distance learning (EAD) weekends, and <em>recorrência</em> exams strictly 15 days apart.
+              Addressing this gap, this project designs and implements the <em>Academic Path Management System (SIGPA)</em>. A unified entry screen enforces role isolation between students (student code or Google account with multi-factor recovery) and lecturers or course directors (9-digit NUIT). The engine calculates weighted averages (40% coursework + 60% exam; 100% exam for backlog courses), raises automatic preventive alerts, supports a per-subject Course Chat, and produces conflict-free schedules across regular, backlog, distance learning (EAD) weekends, and <em>recorrência</em> exams strictly 15 days apart.
             </p>
             <p>
               Built using <em>Design Science Research</em> with React, TypeScript, Express, and Firebase Firestore enforcing business rules RG01–RG16, the platform incorporates server-side AI document parsing with multi-model fallback, a directory of {iesStats.canonical} canonical HEIs ({iesStats.units} units across {iesStats.provinces} provinces), and offline-ready PWA packaging.
@@ -761,7 +774,7 @@ export function MemoriaDescritivaView() {
                   ['RBAC', 'Controlo de Acesso Baseado em Perfis (Estudante / Diretor / Administrador)'],
                   ['RG', 'Regra de Negócio / Regulamento Académico (matriz RG01–RG16)'],
                   ['SGU', 'Sistema de Gestão Universitária'],
-                  ['SIGPA', 'Sistema Inteligente de Gestão do Percurso Académico'],
+                  ['SIGPA', 'Sistema de Gestão do Percurso Académico'],
                   ['SMS', 'Alertas prioritários e mensagens no Chat do Curso'],
                   ['TWA', 'Trusted Web Activity (empacotamento oficial para Google Play Store)'],
                   ['UID', 'Unique Identifier (identificador único do utilizador na base de dados)'],

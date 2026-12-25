@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { History, Lock, Printer, Search, ShieldCheck } from 'lucide-react';
 import { useAcademic } from '../context/AcademicContext';
+import { usePdfPrint } from '../context/PdfPrintContext';
 import { getEnrolledSemesters, getLevelAndSemester } from '../utils/academicLevels';
 import { DocumentHeader } from './DocumentHeader';
 import { InstitutionHierarchyBlock, InstitutionLogo } from './InstitutionLogo';
@@ -17,6 +18,8 @@ export function AcademicHistoryView() {
     selectedSemesterNumber,
     setSelectedSemesterNumber,
   } = useAcademic();
+  const { openPdfFromElement } = usePdfPrint();
+  const printableRef = useRef<HTMLDivElement | null>(null);
 
   const [tab, setTab] = useState<'transcript' | 'audit'>('transcript');
   const [search, setSearch] = useState('');
@@ -115,7 +118,7 @@ export function AcademicHistoryView() {
   const canGenerateReports = hasValidatedOrClosedSem && combinedTranscript.length > 0;
 
   return (
-    <div className="space-y-8">
+    <div ref={printableRef} className="space-y-8 printable-document">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 no-print">
         <div>
           <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
@@ -129,11 +132,18 @@ export function AcademicHistoryView() {
         <button
           type="button"
           disabled={!canGenerateReports}
-          onClick={() => window.print()}
+          onClick={() =>
+            openPdfFromElement(printableRef.current, {
+              title: 'Boletim / Histórico Académico Permanente',
+              subtitle: `Estudante: ${profile.fullName} · Nº ${profile.studentNumber} · ${profile.courseName}`,
+              fileName: `historico_academico_${profile.studentNumber || 'sigpa'}.pdf`,
+              justifyText: true,
+            })
+          }
           title={
             !canGenerateReports
               ? 'Disponível após validar e encerrar pelo menos um semestre (RG03).'
-              : 'Imprimir Boletim Académico'
+              : 'Abrir Boletim Académico em PDF para impressão'
           }
           className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-900 hover:bg-blue-950 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
         >

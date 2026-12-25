@@ -45,6 +45,7 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
     awaitingRegistrationConfirm,
     setAwaitingRegistrationConfirm,
     getCourseCurriculumPlan,
+    isCurriculumPlanDisabled,
     logout,
   } = useAcademic();
 
@@ -71,7 +72,7 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
   const [confirmingCredentials, setConfirmingCredentials] = useState(false);
 
   const [idDocumentNumber, setIdDocumentNumber] = useState('');
-  const [birthDate, setBirthDate] = useState('2003-05-14');
+  const [birthDate, setBirthDate] = useState('');
   const [gender, setGender] = useState<GenderType>('Masculino');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
@@ -164,6 +165,9 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
         courseCount: adminPlan.courses.length,
       };
     }
+    if (isCurriculumPlanDisabled(selectedCourse.id, selectedCourse.name)) {
+      return null;
+    }
     const norm = selectedCourse.name
       .toLowerCase()
       .normalize('NFD')
@@ -200,7 +204,7 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
       };
     }
     return null;
-  }, [selectedCourse?.id, selectedCourse?.name, getCourseCurriculumPlan]);
+  }, [selectedCourse?.id, selectedCourse?.name, getCourseCurriculumPlan, isCurriculumPlanDisabled]);
 
   const [curriculumPlanFile, setCurriculumPlanFile] = useState<{
     name: string;
@@ -641,16 +645,18 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
   return (
     <div className="min-h-screen bg-slate-50">
       <header className="bg-white border-b border-slate-200">
-        <div className="max-w-5xl mx-auto px-6 py-4 flex items-center justify-between gap-8">
-          <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-            <div className="w-9 h-9 rounded-lg bg-white border border-slate-200 p-0.5 flex items-center justify-center shrink-0 overflow-hidden">
+        <div className="w-full pl-1.5 pr-4 sm:pl-2 sm:pr-6 py-3 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
+            <div className="w-10 h-10 rounded-lg bg-white border border-slate-200 p-0.5 flex items-center justify-center shrink-0 overflow-hidden">
               <img
-                src="/assets/aistudio/image_c8e2a82d.png"
+                src="/assets/aistudio/SIGPA_517fff9d.png"
                 alt="SIGPA"
                 className="w-full h-full object-contain"
               />
             </div>
-            <span className="text-lg font-semibold text-slate-900">SIGPA · Percurso Académico</span>
+            <span className="text-base sm:text-lg font-semibold text-slate-900">
+              SIGPA · Sistema de Gestão do Percurso Académico
+            </span>
           </div>
           <div className="flex items-center gap-4">
             {user?.email && <span className="text-xs text-slate-500 hidden sm:inline">{user.email}</span>}

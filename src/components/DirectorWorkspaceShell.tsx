@@ -4,12 +4,19 @@ import {
   BookOpen,
   Building2,
   Calendar,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Database,
   Globe,
   GraduationCap,
+  HelpCircle,
   LogOut,
+  Maximize2,
+  Minimize2,
+  Minus,
+  RefreshCw,
   ShieldCheck,
   UserCheck,
   Users,
@@ -26,6 +33,11 @@ import { MozambiqueIesDirectoryPanel } from './MozambiqueIesDirectoryPanel';
 import { PageBackButton } from './PageBackButton';
 import { PWAInstallButton } from './PWAInstallButton';
 import { LiveWeatherPill } from './LiveWeatherPill';
+import { DirectorPersonalDataModal } from './DirectorPersonalDataModal';
+import { AboutAndSupportModal } from './AboutAndSupportModal';
+import { CollaboratorProfileModal } from './CollaboratorProfileModal';
+import { ChangePasswordModal } from './ChangePasswordModal';
+import { ConnectedUserDropdown } from './ConnectedUserDropdown';
 
 interface DirectorNavItem {
   id: AppView;
@@ -121,87 +133,193 @@ export function DirectorWorkspaceShell() {
         ? 'director_course'
         : undefined;
 
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isEditPersonalDataOpen, setIsEditPersonalDataOpen] = useState(false);
+  const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
+  const [isCollaboratorModalOpen, setIsCollaboratorModalOpen] = useState(false);
+  const [isChangePasswordModalOpen, setIsChangePasswordModalOpen] = useState(false);
+  const [isAboutSupportOpen, setIsAboutSupportOpen] = useState(false);
+
+  const directorInitials = (() => {
+    const parts = (directorProfile.fullName || 'DC').trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  })();
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
+        setIsFullscreen(true);
+        return;
+      }
+      if (document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+        return;
+      }
+    } catch {
+      // Fallback for iframe environments
+    }
+    setIsSidebarMinimized((prev) => !prev);
+  };
+
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col font-sans">
       {/* Top Header Oficial da Direção */}
-      <header className="sticky top-0 z-40 bg-slate-900 text-white border-b border-amber-500/40 px-4 lg:px-8 py-3 shadow-md">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
-          {/* Logo e Identificação Institucional */}
-          <div className="flex items-center gap-3.5 min-w-0">
+      <header className="sticky top-0 z-40 bg-[#040b1d] text-white border-b border-slate-800/80 pl-1.5 pr-3 lg:pl-2 lg:pr-4 py-2 shadow-md">
+        <div className="w-full flex items-center justify-between gap-2.5">
+          {/* Logo e Identificação Institucional mais à esquerda */}
+          <div className="flex items-center gap-2 min-w-0">
             <InstitutionLogo
-              logoUrl="/assets/unipungue_seal.png"
+              logoUrl="/assets/aistudio/SIGPA_517fff9d.png"
               size="md"
-              shape="circle"
+              shape="rounded"
               className="border-amber-400 bg-white shrink-0 shadow-xs"
             />
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold uppercase tracking-wider">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  Docente / Diretor do Curso
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-extrabold tracking-wide text-white whitespace-nowrap">
+                  SIGPA
                 </span>
-                {directorProfile.nuit && (
-                  <span className="text-[11px] font-mono text-amber-200 font-semibold hidden sm:inline">
-                    NUIT: {directorProfile.nuit}
-                  </span>
-                )}
+                <span className="hidden xl:inline text-[11px] font-medium text-blue-200/90 whitespace-nowrap">
+                  · Sistema de Gestão do Percurso Académico
+                </span>
               </div>
-              <h1 className="text-base font-bold text-white truncate leading-tight mt-0.5">
+              <h1 className="text-xs sm:text-sm font-bold text-white truncate leading-tight mt-0.5 max-w-[200px] xl:max-w-[260px]">
                 {courseManagement.courseName}
               </h1>
-              <p className="text-[11px] text-slate-300 truncate hidden md:block">
+              <p className="text-[10px] text-slate-300 truncate hidden lg:block max-w-[220px] xl:max-w-[280px]">
                 {courseManagement.universityName} · {courseManagement.facultyName}
               </p>
             </div>
           </div>
 
-          {/* Dados do Diretor e Ações */}
-          <div className="flex items-center gap-3 shrink-0">
-            <LiveWeatherPill compact className="hidden md:inline-flex" />
+          {/* Centro: Rectângulo Oficial de Hora, Data e Clima */}
+          <div className="hidden md:flex items-center justify-center shrink-0">
+            <LiveWeatherPill compact />
+          </div>
+
+          {/* Direita: Cápsula do Diretor + Barra de Acções */}
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="header" className="hidden xl:inline-flex" />
+
+            {/* Cápsula do Diretor — Ao clicar abre todos os dados pessoais e foto para editar */}
             <button
               type="button"
-              disabled={dbSyncing}
-              onClick={async () => {
-                try {
-                  if (!dbConnected) {
-                    await signInWithGoogle();
+              onClick={() => setIsEditPersonalDataOpen(true)}
+              title="Clique para abrir e editar todos os dados pessoais e fotografia do Diretor"
+              aria-label="Editar dados pessoais e fotografia do Diretor"
+              className="hidden sm:flex items-center gap-2.5 rounded-full bg-[#091630] hover:bg-[#0e1f42] border border-slate-700/80 hover:border-amber-400/80 pl-1.5 pr-3 py-1 transition-all cursor-pointer group"
+            >
+              <div className="relative w-8 h-8 rounded-full bg-[#11254d] border border-blue-400/60 group-hover:border-amber-400 text-white flex items-center justify-center shrink-0 overflow-hidden">
+                {directorProfile.avatarUrl ? (
+                  <img
+                    src={directorProfile.avatarUrl}
+                    alt={directorProfile.fullName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="text-[11px] font-extrabold tracking-tight">{directorInitials}</span>
+                )}
+                <span
+                  className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[#091630]"
+                  aria-hidden="true"
+                />
+              </div>
+              <div className="min-w-0 text-left leading-tight">
+                <p className="text-[11px] font-extrabold uppercase tracking-wide text-white group-hover:text-amber-300 transition-colors truncate max-w-[130px] xl:max-w-[165px]">
+                  {directorProfile.fullName}
+                </p>
+                <p className="text-[9.5px] font-bold uppercase tracking-wider text-emerald-400 whitespace-nowrap">
+                  DIRETOR · NUIT {directorProfile.nuit || 'CURSO'}
+                </p>
+              </div>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-amber-400 shrink-0" />
+            </button>
+
+            <div className="flex items-center gap-1 rounded-xl border border-slate-700/75 bg-[#081329] p-1">
+              <button
+                type="button"
+                disabled={dbSyncing}
+                onClick={async () => {
+                  try {
+                    if (!dbConnected) {
+                      await signInWithGoogle();
+                    }
+                    await syncAllDataToFirestore();
+                  } catch {
+                    // handled by auth flow
                   }
-                  await syncAllDataToFirestore();
-                } catch {
-                  // handled by auth flow
+                }}
+                title={
+                  dbSyncing
+                    ? 'A sincronizar base de dados...'
+                    : dbConnected
+                      ? 'Sincronizar Base de Dados'
+                      : 'Ligar e Sincronizar Base de Dados'
                 }
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
-                dbConnected
-                  ? 'bg-emerald-600/90 hover:bg-emerald-700 text-white'
-                  : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-              }`}
-            >
-              <Globe className="w-3.5 h-3.5" />
-              <span>
-                {dbSyncing
-                  ? 'A sincronizar...'
-                  : dbConnected
-                    ? 'Sincronizar DB'
-                    : 'Ligar Base de Dados'}
-              </span>
-            </button>
-            <PWAInstallButton variant="header" className="hidden sm:inline-flex" />
+                aria-label="Sincronizar Base de Dados"
+                className="w-8 h-8 rounded-lg border border-blue-500/55 bg-blue-950/40 text-blue-400 hover:bg-blue-900/50 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-4 h-4 ${dbSyncing ? 'animate-spin text-amber-300' : ''}`} />
+              </button>
 
-            <div className="hidden lg:flex flex-col text-right">
-              <span className="text-xs font-bold text-slate-100">{directorProfile.fullName}</span>
-              <span className="text-[11px] font-mono text-amber-300/90">{directorProfile.email}</span>
+              <button
+                type="button"
+                onClick={() => handleNavigate('director_ies')}
+                title={dbConnected ? 'Base de Dados Ligada · Directório IES' : 'Directório IES / Base de Dados'}
+                aria-label="Directório IES / Base de Dados"
+                className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                  dbConnected
+                    ? 'border-sky-400/70 bg-sky-950/50 text-sky-300 hover:bg-sky-900/50'
+                    : 'border-sky-500/45 bg-sky-950/35 text-sky-300 hover:bg-sky-900/50'
+                }`}
+              >
+                <Database className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsSidebarMinimized((prev) => !prev)}
+                title={isSidebarMinimized ? 'Expandir menu lateral' : 'Minimizar menu lateral'}
+                aria-label="Minimizar menu lateral"
+                className="hidden sm:flex w-8 h-8 rounded-lg border border-amber-500/55 bg-amber-950/35 text-amber-400 hover:bg-amber-900/50 items-center justify-center transition-colors cursor-pointer"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleFullscreen}
+                title={isFullscreen ? 'Restaurar ecrã' : 'Expandir ecrã'}
+                aria-label="Alternar ecrã inteiro"
+                className="hidden sm:flex w-8 h-8 rounded-lg border border-emerald-500/55 bg-emerald-950/35 text-emerald-400 hover:bg-emerald-900/50 items-center justify-center transition-colors cursor-pointer"
+              >
+                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+
+              {/* Sobre o Sistema e Suporte Técnico */}
+              <button
+                type="button"
+                onClick={() => setIsAboutSupportOpen(true)}
+                title="Sobre o Sistema e Suporte Técnico"
+                aria-label="Sobre o Sistema e Suporte Técnico"
+                className="w-8 h-8 rounded-lg border border-purple-500/55 bg-purple-950/35 text-purple-300 hover:bg-purple-900/50 hover:text-purple-100 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <HelpCircle className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={logoutDirector}
+                title="Terminar Sessão"
+                aria-label="Terminar Sessão"
+                className="w-8 h-8 rounded-lg border border-red-500/60 bg-red-950/35 text-red-400 hover:bg-red-900/60 hover:text-red-200 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
             </div>
-
-            <button
-              type="button"
-              onClick={logoutDirector}
-              title="Terminar Sessão"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg transition-colors cursor-pointer shadow-xs"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Terminar Sessão</span>
-            </button>
           </div>
         </div>
       </header>
@@ -296,6 +414,18 @@ export function DirectorWorkspaceShell() {
           {activeView === 'director_ies' && <MozambiqueIesDirectoryPanel asPage />}
         </main>
       </div>
+
+      {/* Modal para Editar Todos os Dados Pessoais do Diretor e Fotografia */}
+      <DirectorPersonalDataModal
+        isOpen={isEditPersonalDataOpen}
+        onClose={() => setIsEditPersonalDataOpen(false)}
+      />
+
+      {/* Modal Sobre o Sistema e Suporte Técnico */}
+      <AboutAndSupportModal
+        isOpen={isAboutSupportOpen}
+        onClose={() => setIsAboutSupportOpen(false)}
+      />
     </div>
   );
 }

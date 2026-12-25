@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import {
   X,
   CheckCircle2,
@@ -17,6 +17,7 @@ import {
   Layers,
   ArrowUpRight,
 } from 'lucide-react';
+import { usePdfPrint } from '../context/PdfPrintContext';
 import {
   AcademicHistoryEntry,
   AcademicIndicators,
@@ -26,6 +27,7 @@ import {
   StudentProfile,
 } from '../types/academic';
 import { getLevelAndSemester } from '../utils/academicLevels';
+import { DocumentHeader } from './DocumentHeader';
 
 export type IndicatorTab = 'concluidas' | 'pendentes' | 'reprovadas' | 'creditos' | 'todas';
 
@@ -299,16 +301,32 @@ export function AcademicIndicatorsModal({
     );
   };
 
+  const { openPdfFromElement } = usePdfPrint();
+  const printableRef = useRef<HTMLDivElement | null>(null);
+
   const handlePrint = () => {
-    window.print();
+    openPdfFromElement(printableRef.current, {
+      title: 'Indicadores de Evolução Académica',
+      subtitle: `${profile.fullName} (${profile.studentNumber}) — ${profile.courseName}`,
+      fileName: `indicadores_evolucao_${profile.studentNumber || 'sigpa'}.pdf`,
+      justifyText: true,
+    });
   };
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 animate-in fade-in duration-200">
-      <div className="bg-white w-full max-w-5xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
-        
+      <div
+        ref={printableRef}
+        className="bg-white w-full max-w-5xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh] printable-document"
+      >
+        <DocumentHeader
+          documentTitle="Indicadores de Evolução Académica"
+          metaLine={`Estudante: ${profile.fullName} · Nº ${profile.studentNumber} · Média Global: ${indicators.overallAverage ?? '—'}`}
+          className="px-6 pt-5 mb-0"
+        />
+
         {/* Top Header */}
-        <div className="px-6 py-5 bg-gradient-to-r from-blue-900 to-indigo-900 text-white flex items-start justify-between gap-4">
+        <div className="px-6 py-5 bg-gradient-to-r from-blue-900 to-indigo-900 text-white flex items-start justify-between gap-4 no-print">
           <div>
             <div className="flex items-center gap-2">
               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-white/15 text-blue-100 border border-white/20">
@@ -326,11 +344,11 @@ export function AcademicIndicatorsModal({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 no-print">
             <button
               type="button"
               onClick={handlePrint}
-              title="Imprimir Relatório de Evolução"
+              title="Imprimir Relatório de Evolução em PDF"
               className="p-2 text-blue-100 hover:text-white hover:bg-white/10 rounded-lg cursor-pointer transition-colors"
             >
               <Printer className="w-5 h-5" />
@@ -347,7 +365,7 @@ export function AcademicIndicatorsModal({
         </div>
 
         {/* Navigation Tabs Bar */}
-        <div className="border-b border-slate-200 bg-slate-50/80 px-6 pt-3 flex items-center justify-between gap-2 overflow-x-auto scrollbar-none">
+        <div className="border-b border-slate-200 bg-slate-50/80 px-6 pt-3 flex items-center justify-between gap-2 overflow-x-auto scrollbar-none no-print">
           <div className="flex items-center gap-1 sm:gap-2">
             <button
               type="button"
@@ -438,7 +456,7 @@ export function AcademicIndicatorsModal({
         </div>
 
         {/* Filters and Search Bar */}
-        <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+        <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 no-print">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -1150,7 +1168,7 @@ export function AcademicIndicatorsModal({
         </div>
 
         {/* Modal Footer */}
-        <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+        <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 no-print">
           <div>
             <span>Conforme as Normas e Pautas Oficiais de Avaliação Académica</span>
           </div>

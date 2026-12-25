@@ -1,10 +1,33 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function createDb() {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalAutoDetectLongPolling: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+export const db = createDb();
 export const auth = getAuth(app);
 auth.useDeviceLanguage();
 
@@ -65,14 +88,31 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+let connectionChecked = false;
+
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
+    connectionChecked = true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Erro de ligação ao Firebase: o cliente está offline.');
+      console.warn('Ligação ao Firestore temporariamente offline; o sistema tentará reconectar automaticamente.');
+      return;
     }
+    // permission-denied means Firestore backend is reachable and enforcing rules
+    connectionChecked = true;
   }
 }
 
 testConnection();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    if (!connectionChecked) {
+      testConnection();
+    }
+  });
+}

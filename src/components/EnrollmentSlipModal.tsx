@@ -1,5 +1,7 @@
+import { useRef } from 'react';
 import { AlertTriangle, Printer, Upload, X } from 'lucide-react';
 import { useAcademic } from '../context/AcademicContext';
+import { usePdfPrint } from '../context/PdfPrintContext';
 import {
   CurriculumCourse,
   EnrollmentSlipData,
@@ -33,6 +35,8 @@ export function EnrollmentSlipModal({
   onUploadClick?: () => void;
 }) {
   const { subjects } = useAcademic();
+  const { openPdfFromElement } = usePdfPrint();
+  const printableRef = useRef<HTMLDivElement | null>(null);
   if (!isOpen || !profile) return null;
 
   const semSubjects = subjects.filter((s) => s.semesterNumber === semesterNumber);
@@ -87,7 +91,14 @@ export function EnrollmentSlipModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() =>
+                openPdfFromElement(printableRef.current, {
+                  title: `Ficha de Inscrição Semestral — ${semesterNumber}º Semestre (${academicYear})`,
+                  subtitle: `${profile.fullName} · Nº ${profile.studentNumber} · ${profile.courseName}`,
+                  fileName: `ficha_inscricao_sem${semesterNumber}_${profile.studentNumber || 'sigpa'}.pdf`,
+                  justifyText: true,
+                })
+              }
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-900 hover:bg-blue-950 rounded-lg cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -125,7 +136,10 @@ export function EnrollmentSlipModal({
           </div>
         )}
 
-        <div className="p-6 overflow-y-auto bg-white text-slate-900 space-y-5 text-xs relative">
+        <div
+          ref={printableRef}
+          className="p-6 overflow-y-auto bg-white text-slate-900 space-y-5 text-xs relative printable-document"
+        >
           <InstitutionBackgroundWatermark mode="container" />
           {/* Cabeçalho Institucional com Logotipo */}
           <div className="text-center space-y-1.5">

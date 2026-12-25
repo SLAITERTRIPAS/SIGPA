@@ -348,6 +348,47 @@ export interface StoredCoursePlan {
 }
 
 const CUSTOM_COURSE_PLANS_KEY = 'sigpa_custom_course_plans_v1';
+const HIDDEN_CATALOG_KEY = 'sigpa_hidden_catalog_v1';
+
+export interface HiddenCatalogConfig {
+  universityIds: string[];
+  facultyIds: string[];
+  courseIds: string[];
+  disabledCurriculumKeys: string[];
+}
+
+export const EMPTY_HIDDEN_CATALOG: HiddenCatalogConfig = {
+  universityIds: [],
+  facultyIds: [],
+  courseIds: [],
+  disabledCurriculumKeys: [],
+};
+
+export function loadHiddenCatalogLocal(): HiddenCatalogConfig {
+  try {
+    const raw = localStorage.getItem(HIDDEN_CATALOG_KEY);
+    if (!raw) return { ...EMPTY_HIDDEN_CATALOG };
+    const parsed = JSON.parse(raw) as Partial<HiddenCatalogConfig>;
+    return {
+      universityIds: Array.isArray(parsed.universityIds) ? parsed.universityIds.map(String) : [],
+      facultyIds: Array.isArray(parsed.facultyIds) ? parsed.facultyIds.map(String) : [],
+      courseIds: Array.isArray(parsed.courseIds) ? parsed.courseIds.map(String) : [],
+      disabledCurriculumKeys: Array.isArray(parsed.disabledCurriculumKeys)
+        ? parsed.disabledCurriculumKeys.map(String)
+        : [],
+    };
+  } catch {
+    return { ...EMPTY_HIDDEN_CATALOG };
+  }
+}
+
+export function saveHiddenCatalogLocal(cfg: HiddenCatalogConfig): void {
+  try {
+    localStorage.setItem(HIDDEN_CATALOG_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore
+  }
+}
 
 export function loadCustomCoursePlansLocal(): Record<string, StoredCoursePlan> {
   try {

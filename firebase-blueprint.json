@@ -542,6 +542,29 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "data", "updatedAt"]
+    },
+    "SystemCatalogConfig": {
+      "title": "SystemCatalogConfig",
+      "description": "Configuração global do catálogo institucional gerida pelo Administrador (IDs ocultos/excluídos e planos desactivados).",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hiddenUniversityIds": { "type": "array" },
+        "hiddenFacultyIds": { "type": "array" },
+        "hiddenCourseIds": { "type": "array" },
+        "disabledCurriculumCourseKeys": { "type": "array" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "configId",
+        "hiddenUniversityIds",
+        "hiddenFacultyIds",
+        "hiddenCourseIds",
+        "disabledCurriculumCourseKeys",
+        "updatedBy",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -624,6 +647,10 @@
     "/students/{studentId}/memoriaMetadata/{docId}": {
       "schema": { "$ref": "#/entities/MemoriaMetadata" },
       "description": "Metadados da memória descritiva guardados diretamente na conta do estudante."
+    },
+    "/systemCatalogConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SystemCatalogConfig" },
+      "description": "Configuração global do catálogo institucional e exclusões gerida pelo Administrador do Sistema."
     }
   }
 }

@@ -2,16 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
-  Calendar,
   CheckCircle2,
-  Clock,
+  ChevronDown,
   Database,
   Download,
+  HelpCircle,
+  Info,
   LogOut,
-  MapPin,
   Maximize2,
   Menu,
   Minimize2,
+  Minus,
   RefreshCw,
   Sun,
   User,
@@ -20,17 +21,23 @@ import {
 import { useAcademic } from '../context/AcademicContext';
 import { useLiveWeather } from '../context/LiveWeatherContext';
 import { AppView } from '../types/academic';
+import { LiveWeatherPill } from './LiveWeatherPill';
 import { PWAInstallButton } from './PWAInstallButton';
+import { StudentPersonalDataModal } from './StudentPersonalDataModal';
+import { AboutAndSupportModal } from './AboutAndSupportModal';
+import { CollaboratorProfileModal } from './CollaboratorProfileModal';
+import { ChangePasswordModal } from './ChangePasswordModal';
+import { ConnectedUserDropdown } from './ConnectedUserDropdown';
 
-const WEEKDAYS_PT = [
-  'DOMINGO',
-  'SEGUNDA',
-  'TERÇA',
-  'QUARTA',
-  'QUINTA',
-  'SEXTA',
-  'SÁBADO',
-];
+function getUserInitials(name: string): string {
+  const parts = name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'ES';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
 
 export function WorkspaceHeader({
   onOpenMobileMenu,
@@ -50,24 +57,28 @@ export function WorkspaceHeader({
     semesters,
     subjects,
     history,
+    dbConnected,
     logout,
   } = useAcademic();
 
   const {
     weather,
-    detectingLocation,
-    locationDisplayLabel,
     locationTitle,
     openWeatherModal,
     activateLocator,
     registerProfileFallback,
   } = useLiveWeather();
 
-  const [now, setNow] = useState<Date>(() => new Date());
-  const [openPopover, setOpenPopover] = useState<'alerts' | 'database' | null>(null);
+  const [openPopover, setOpenPopover] = useState<'profile' | 'alerts' | 'database' | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncNotice, setSyncNotice] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isEditPersonalDataOpen, setIsEditPersonalDataOpen] = useState(false);
+  const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
+  const [isCollaboratorModalOpen, setIsCollaboratorModalOpen] = useState(false);
+  const [isChangePasswordModalOpen, setIsChangePasswordModalOpen] = useState(false);
+  const [isAboutSupportOpen, setIsAboutSupportOpen] = useState(false);
+  const [aboutSupportTab, setAboutSupportTab] = useState<'about' | 'support'>('about');
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
@@ -80,11 +91,6 @@ export function WorkspaceHeader({
       profile.universityName
     );
   }, [profile?.provinceName, profile?.districtName, profile?.universityName, profile, registerProfileFallback]);
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     const handleDocClick = (e: MouseEvent) => {
@@ -105,25 +111,13 @@ export function WorkspaceHeader({
 
   if (!profile) return null;
 
-  const weekdayLabel = WEEKDAYS_PT[now.getDay()];
-  const dateLabel = now.toLocaleDateString('pt-PT', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  });
-  const timeLabel = now.toLocaleTimeString('pt-PT', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-
   const criticalAlerts = alerts.filter(
     (a) => a.severity === 'error' || a.severity === 'warning'
   );
+  const initials = getUserInitials(profile.fullName);
 
   const handleSync = () => {
     setSyncing(true);
-    setNow(new Date());
     activateLocator({ showFeedback: false, forceFresh: true });
     setTimeout(() => {
       setSyncing(false);
@@ -179,94 +173,89 @@ export function WorkspaceHeader({
   };
 
   return (
-    <header className="sticky top-0 z-40 bg-[#05122b] text-white border-b border-blue-900/70 px-4 lg:px-6 py-2.5 no-print shadow-sm">
-      <div className="flex items-center justify-between gap-4">
-        {/* Esquerda: Botão de Menu para ecrãs móveis + Logotipo SIGPA */}
-        <div className="flex items-center gap-2.5 shrink-0">
+    <header className="sticky top-0 z-40 bg-[#040b1d] text-white border-b border-slate-800/80 pl-1.5 pr-3 sm:pl-2 sm:pr-4 py-2 no-print shadow-md">
+      <div className="w-full flex items-center justify-between gap-2.5">
+        {/* Esquerda: Menu móvel + Logotipo SIGPA e Nome do Sistema mais à esquerda */}
+        <div className="flex items-center gap-2 shrink-0 min-w-0">
           <button
             type="button"
             onClick={onOpenMobileMenu}
-            className="lg:hidden p-2 -ml-1 text-slate-200 hover:text-white hover:bg-blue-900/60 rounded-lg cursor-pointer shrink-0"
+            className="lg:hidden p-1.5 text-slate-200 hover:text-white hover:bg-slate-800/70 rounded-lg cursor-pointer shrink-0"
             aria-label="Abrir menu"
           >
             <Menu className="w-5 h-5" />
           </button>
-          <div className="flex items-center gap-2">
-            <div className="w-9 h-9 rounded-lg bg-white border border-blue-700/60 p-0.5 flex items-center justify-center shrink-0 overflow-hidden shadow-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-10 h-10 rounded-lg bg-white border border-slate-700 p-0.5 flex items-center justify-center shrink-0 overflow-hidden shadow-xs">
               <img
-                src="/assets/aistudio/image_c8e2a82d.png"
+                src="/assets/aistudio/SIGPA_517fff9d.png"
                 alt="SIGPA"
                 className="w-full h-full object-contain"
               />
             </div>
-            <span className="hidden xl:inline text-xs font-bold tracking-wide text-slate-100">
-              SIGPA
-            </span>
+            <div className="flex flex-col leading-tight min-w-0">
+              <span className="text-xs font-extrabold tracking-wide text-white whitespace-nowrap">
+                SIGPA
+              </span>
+              <span className="hidden sm:block text-[10px] font-medium text-blue-200/90 truncate max-w-[180px] xl:max-w-[235px]">
+                Sistema de Gestão do Percurso Académico
+              </span>
+            </div>
             <button
               type="button"
               onClick={openWeatherModal}
               title={locationTitle}
-              className="md:hidden inline-flex items-center gap-1 px-2 py-1 rounded-md border border-blue-700/60 bg-[#0b214a] text-[11px] font-semibold text-amber-300 tabular-nums cursor-pointer"
+              className="md:hidden inline-flex items-center gap-1 px-2 py-1 rounded-md border border-amber-400/70 bg-[#07132a] text-[11px] font-semibold text-amber-300 tabular-nums cursor-pointer"
             >
               <Sun className="w-3 h-3 text-amber-400 shrink-0" />
               <span>{weather ? `${weather.temp}°C` : '—'}</span>
             </button>
+
+            {/* Botão de Perfil Rápido no Mobile */}
+            <button
+              type="button"
+              onClick={() => setIsUserMenuOpen((prev) => !prev)}
+              title="Menu do Utilizador Conectado"
+              aria-label="Menu do Utilizador Conectado"
+              className="sm:hidden inline-flex items-center p-0.5 rounded-full bg-[#091630] border border-slate-700 text-white cursor-pointer"
+            >
+              <div className="relative w-7 h-7 rounded-full bg-[#11254d] border border-blue-400/60 text-white flex items-center justify-center shrink-0 overflow-hidden">
+                {profile.photoUrl ? (
+                  <img
+                    src={profile.photoUrl}
+                    alt={profile.fullName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="text-[10px] font-extrabold">{initials}</span>
+                )}
+                <span
+                  className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full border border-[#091630] ${
+                    dbConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                />
+              </div>
+            </button>
           </div>
         </div>
 
-        {/* Centro: Data, Relógio em Tempo Real & Localização/Clima */}
-        <div className="hidden md:flex flex-col items-center justify-center rounded-xl border border-blue-800/70 bg-[#081a3d] px-4 py-1.5 gap-1 shrink-0">
-          <div className="px-3 py-0.5 rounded-md border border-blue-700/60 bg-[#0b214a] flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-slate-100">
-            <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span className="tabular-nums whitespace-nowrap">
-              {weekdayLabel} · {dateLabel}
-            </span>
-          </div>
-
-          <div className="px-4 py-0.5 rounded-lg border border-amber-400/80 bg-[#0b2454] flex items-center gap-1.5 text-sm font-mono font-bold tabular-nums tracking-wider text-white">
-            <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span>{timeLabel}</span>
-          </div>
-
-          <button
-            type="button"
-            onClick={openWeatherModal}
-            title={locationTitle}
-            className="px-3 py-0.5 rounded-md border border-blue-700/60 bg-[#0b214a] hover:bg-[#102d63] hover:border-amber-400/70 flex items-center gap-2 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer max-w-[340px] lg:max-w-[460px]"
-          >
-            <span className="inline-flex items-center gap-1 text-slate-100 min-w-0 truncate">
-              <MapPin
-                className={`w-3 h-3 shrink-0 ${
-                  detectingLocation ? 'text-amber-300 animate-pulse' : 'text-amber-400'
-                }`}
-              />
-              <span className="truncate">{locationDisplayLabel}</span>
-            </span>
-            <span className="text-blue-400">|</span>
-            <span className="inline-flex items-center gap-1 text-amber-300 tabular-nums shrink-0">
-              <Sun className="w-3 h-3 text-amber-400 shrink-0" />
-              <span>{weather ? `${weather.temp}°C` : '—'}</span>
-            </span>
-            {weather && (
-              <>
-                <span className="text-blue-400 hidden xl:inline">|</span>
-                <span className="hidden xl:inline text-amber-300 tabular-nums shrink-0">
-                  Máx: {weather.max}°C / Mín: {weather.min}°C
-                </span>
-              </>
-            )}
-          </button>
+        {/* Centro: Retângulo Oficial de Horas/Minutos/Segundos, Dia da Semana, Data e Clima (Máx/Mín) */}
+        <div className="hidden md:flex items-center justify-center shrink-0">
+          <LiveWeatherPill compact />
         </div>
 
-        {/* Direita: Perfil do Utilizador + Botões Funcionais */}
-        <div className="flex items-center gap-2.5 shrink-0 relative" ref={popoverRef}>
+        {/* Direita: Cápsula do Utilizador + Barra Unificada de Botões */}
+        <div className="flex items-center gap-2 shrink-0 relative" ref={popoverRef}>
+          {/* Cápsula de Perfil do Estudante — Ao clicar mostra menu Utilizador Conectado */}
           <button
             type="button"
-            onClick={() => onNavigate('student_profile')}
-            title="Abrir Perfil do Estudante"
-            className="hidden sm:flex items-center gap-2.5 text-left hover:opacity-90 transition-opacity cursor-pointer"
+            onClick={() => setIsUserMenuOpen((prev) => !prev)}
+            title="Clique para ver o menu do Utilizador Conectado"
+            aria-label="Abrir menu do Utilizador Conectado"
+            aria-expanded={isUserMenuOpen}
+            className="hidden sm:flex items-center gap-2.5 rounded-full bg-[#091630] hover:bg-[#0e1f42] border border-slate-700/80 hover:border-amber-400/80 pl-1.5 pr-3 py-1 transition-all cursor-pointer group"
           >
-            <div className="w-9 h-9 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center shrink-0 overflow-hidden border border-amber-300">
+            <div className="relative w-8 h-8 rounded-full bg-[#11254d] border border-blue-400/60 group-hover:border-amber-400 text-white flex items-center justify-center shrink-0 overflow-hidden">
               {profile.photoUrl ? (
                 <img
                   src={profile.photoUrl}
@@ -275,21 +264,44 @@ export function WorkspaceHeader({
                   className="w-full h-full object-cover"
                 />
               ) : (
-                <User className="w-4 h-4 stroke-[2.2]" />
+                <span className="text-[11px] font-extrabold tracking-tight">{initials}</span>
               )}
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[#091630] ${
+                  dbConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                }`}
+                aria-hidden="true"
+              />
             </div>
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-white truncate max-w-[130px] xl:max-w-[165px]">
+
+            <div className="min-w-0 text-left leading-tight">
+              <p className="text-[11px] font-extrabold uppercase tracking-wide text-white group-hover:text-amber-300 transition-colors truncate max-w-[130px] xl:max-w-[165px]">
                 {profile.fullName}
               </p>
-              <span className="inline-block mt-0.5 px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold uppercase tracking-wide whitespace-nowrap">
-                ESTUDANTE · {profile.studentNumber}
-              </span>
+              <p className="text-[9.5px] font-bold uppercase tracking-wider text-emerald-400 whitespace-nowrap">
+                ON-LINE · EST. {profile.studentNumber}
+              </p>
             </div>
+
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-amber-400 shrink-0" />
           </button>
 
-          <div className="flex items-center gap-1.5">
-            {/* 1. Notificações / Alertas */}
+          {/* Menu Utilizador Conectado conforme solicitação do usuário */}
+          <ConnectedUserDropdown
+            isOpen={isUserMenuOpen}
+            onClose={() => setIsUserMenuOpen(false)}
+            userName={profile.fullName}
+            userRoleLabel={`ESTUDANTE · CÓD. ${profile.studentNumber}`}
+            userPhotoUrl={profile.photoUrl}
+            userInitials={initials}
+            onOpenCollaboratorData={() => setIsCollaboratorModalOpen(true)}
+            onOpenChangePassword={() => setIsChangePasswordModalOpen(true)}
+            onLogout={logout}
+          />
+
+          {/* Barra Unificada de Acções do Sistema */}
+          <div className="flex items-center gap-1 rounded-xl border border-slate-700/75 bg-[#081329] p-1">
+            {/* Alertas */}
             <button
               type="button"
               onClick={() =>
@@ -297,32 +309,32 @@ export function WorkspaceHeader({
               }
               title="Alertas e Notificações Académicas"
               aria-label="Alertas e Notificações Académicas"
-              className={`relative w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+              className={`relative w-8 h-8 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
                 openPopover === 'alerts'
-                  ? 'bg-blue-900 border-amber-400 text-amber-300'
-                  : 'bg-[#081a3d] border-amber-400/50 text-slate-100 hover:bg-blue-900/80'
+                  ? 'border-amber-400 bg-amber-900/50 text-amber-300'
+                  : 'border-amber-500/45 bg-amber-950/30 text-amber-300 hover:bg-amber-900/50'
               }`}
             >
               <Bell className="w-4 h-4" />
               {criticalAlerts.length > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-slate-950 text-[10px] font-bold flex items-center justify-center tabular-nums">
+                <span className="absolute -top-1 -right-1 min-w-[15px] h-3.5 px-1 rounded-full bg-amber-400 text-slate-950 text-[9px] font-extrabold flex items-center justify-center tabular-nums">
                   {criticalAlerts.length}
                 </span>
               )}
             </button>
 
-            {/* 2. Sincronizar / Actualizar */}
-            <PWAInstallButton variant="header" className="hidden sm:inline-flex" />
+            <PWAInstallButton variant="header" className="hidden xl:inline-flex" />
 
+            {/* Sincronizar */}
             <button
               type="button"
               onClick={handleSync}
               title={syncNotice ? 'Sincronizado com sucesso' : 'Sincronizar dados académicos'}
               aria-label="Sincronizar dados académicos"
-              className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+              className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
                 syncNotice
-                  ? 'bg-emerald-900/70 border-emerald-400 text-emerald-300'
-                  : 'bg-[#081a3d] border-blue-700/70 text-slate-100 hover:bg-blue-900/80'
+                  ? 'border-emerald-400 bg-emerald-950/60 text-emerald-300'
+                  : 'border-blue-500/55 bg-blue-950/40 text-blue-400 hover:bg-blue-900/50'
               }`}
             >
               {syncNotice ? (
@@ -332,7 +344,7 @@ export function WorkspaceHeader({
               )}
             </button>
 
-            {/* 3. Base de Dados / Exportação */}
+            {/* Base de Dados / Exportação */}
             <button
               type="button"
               onClick={() =>
@@ -340,16 +352,31 @@ export function WorkspaceHeader({
               }
               title="Base de Dados e Exportação"
               aria-label="Base de Dados e Exportação"
-              className={`w-9 h-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+              className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
                 openPopover === 'database'
-                  ? 'bg-blue-900 border-amber-400 text-amber-300'
-                  : 'bg-[#081a3d] border-blue-700/70 text-slate-100 hover:bg-blue-900/80'
+                  ? 'border-sky-400 bg-sky-900/60 text-sky-200'
+                  : 'border-sky-500/50 bg-sky-950/40 text-sky-300 hover:bg-sky-900/50'
               }`}
             >
               <Database className="w-4 h-4" />
             </button>
 
-            {/* 4. Ecrã Inteiro / Expandir Área */}
+            {/* Compactar / Restaurar área */}
+            <button
+              type="button"
+              onClick={onToggleExpandedViewport}
+              title={
+                isExpandedViewport
+                  ? 'Restaurar largura padrão'
+                  : 'Ajustar área de trabalho'
+              }
+              aria-label="Ajustar área de trabalho"
+              className="hidden sm:flex w-8 h-8 rounded-lg border border-amber-500/55 bg-amber-950/35 text-amber-400 hover:bg-amber-900/50 items-center justify-center transition-colors cursor-pointer"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+
+            {/* Expandir Ecrã Inteiro */}
             <button
               type="button"
               onClick={handleToggleFullscreen}
@@ -359,7 +386,7 @@ export function WorkspaceHeader({
                   : 'Expandir ecrã de trabalho'
               }
               aria-label="Alternar ecrã inteiro"
-              className="hidden sm:flex w-9 h-9 rounded-lg border border-blue-700/70 bg-[#081a3d] text-slate-100 hover:bg-blue-900/80 items-center justify-center transition-colors cursor-pointer"
+              className="hidden sm:flex w-8 h-8 rounded-lg border border-emerald-500/55 bg-emerald-950/35 text-emerald-400 hover:bg-emerald-900/50 items-center justify-center transition-colors cursor-pointer"
             >
               {isFullscreen || isExpandedViewport ? (
                 <Minimize2 className="w-4 h-4" />
@@ -368,17 +395,83 @@ export function WorkspaceHeader({
               )}
             </button>
 
-            {/* 5. Terminar Sessão */}
+            {/* Sobre o Sistema e Suporte Técnico */}
+            <button
+              type="button"
+              onClick={() => {
+                setAboutSupportTab('about');
+                setIsAboutSupportOpen(true);
+              }}
+              title="Sobre o Sistema e Suporte Técnico"
+              aria-label="Sobre o Sistema e Suporte Técnico"
+              className="w-8 h-8 rounded-lg border border-purple-500/55 bg-purple-950/35 text-purple-300 hover:bg-purple-900/50 hover:text-purple-100 flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <HelpCircle className="w-4 h-4" />
+            </button>
+
+            {/* Terminar Sessão */}
             <button
               type="button"
               onClick={logout}
               title="Terminar Sessão"
               aria-label="Terminar Sessão"
-              className="w-9 h-9 rounded-lg bg-red-600 hover:bg-red-700 text-white flex items-center justify-center transition-colors cursor-pointer shadow-xs"
+              className="w-8 h-8 rounded-lg border border-red-500/60 bg-red-950/35 text-red-400 hover:bg-red-900/60 hover:text-red-200 flex items-center justify-center transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
             </button>
           </div>
+
+          {/* Popover: Perfil Rápido do Estudante */}
+          {openPopover === 'profile' && (
+            <div className="absolute right-0 top-12 w-80 bg-white text-slate-900 border border-slate-200 rounded-xl shadow-xl z-50 overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+                  Perfil do Estudante
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setOpenPopover(null)}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4 space-y-3 text-xs">
+                <div className="space-y-0.5">
+                  <p className="font-bold text-slate-900">{profile.fullName}</p>
+                  <p className="text-[11px] font-mono text-[#0b4b75]">
+                    Código: {profile.studentNumber} · {profile.regime}
+                  </p>
+                  <p className="text-[11px] text-slate-600">
+                    {profile.universityAcronym} · {profile.courseName}
+                  </p>
+                </div>
+                <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNavigate('student_profile');
+                      setOpenPopover(null);
+                    }}
+                    className="w-full px-3 py-2 bg-[#0b4b75] hover:bg-[#083858] text-white font-semibold rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <User className="w-3.5 h-3.5" />
+                    <span>Editar Dados & Foto</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNavigate('institution_profile');
+                      setOpenPopover(null);
+                    }}
+                    className="w-full px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-medium rounded-lg cursor-pointer"
+                  >
+                    Perfil da Instituição
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Popover: Alertas Académicos */}
           {openPopover === 'alerts' && (
@@ -501,6 +594,31 @@ export function WorkspaceHeader({
           )}
         </div>
       </div>
+
+      {/* Modal para Editar Todos os Dados Pessoais do Usuário Logado e Fotografia */}
+      <StudentPersonalDataModal
+        isOpen={isEditPersonalDataOpen}
+        onClose={() => setIsEditPersonalDataOpen(false)}
+      />
+
+      {/* Modal Atualizar Dados do Colaborador (Conforme Anexo image_73e496be.png) */}
+      <CollaboratorProfileModal
+        isOpen={isCollaboratorModalOpen}
+        onClose={() => setIsCollaboratorModalOpen(false)}
+      />
+
+      {/* Modal Alterar Palavra-passe (Conforme Anexo image_d63e7571.png) */}
+      <ChangePasswordModal
+        isOpen={isChangePasswordModalOpen}
+        onClose={() => setIsChangePasswordModalOpen(false)}
+      />
+
+      {/* Modal Sobre o Sistema e Suporte Técnico */}
+      <AboutAndSupportModal
+        isOpen={isAboutSupportOpen}
+        onClose={() => setIsAboutSupportOpen(false)}
+        initialTab={aboutSupportTab}
+      />
     </header>
   );
 }

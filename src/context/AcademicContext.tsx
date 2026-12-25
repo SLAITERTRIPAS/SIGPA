@@ -26,6 +26,7 @@ import { auth, db, googleProvider, handleFirestoreError, OperationType } from '.
 import {
   buildQueryLookupIdentifiers,
   buildStudentLookupIdentifiers,
+  clearAllStudentCredentials,
   computeAuthLookupToken,
   findStudentCredentialByIdentifier,
   getStudentCredential,
@@ -40,17 +41,22 @@ import {
   verifyPassword,
 } from '../utils/studentAuth';
 import {
+  clearAllLocalStudentWorkspaces,
   clearLocalWorkspacesForStudents,
+  EMPTY_HIDDEN_CATALOG,
   findLocalWorkspaceByIdentifier,
   findLocalWorkspaceByStudentNumber,
   getActiveLocalStudentUid,
+  HiddenCatalogConfig,
   listAllLocalWorkspaces,
   loadCustomCoursePlansLocal,
   loadCustomUniversitiesLocal,
+  loadHiddenCatalogLocal,
   loadLocalWorkspace,
   makeLocalStudentUid,
   saveCustomCoursePlansLocal,
   saveCustomUniversitiesLocal,
+  saveHiddenCatalogLocal,
   saveLocalWorkspace,
   setActiveLocalStudentUid,
   StoredCoursePlan,
@@ -89,6 +95,8 @@ import {
   DEFAULT_COURSE_MANAGEMENT,
   DEFAULT_DIRECTOR_PROFILE,
   DEFAULT_LECTURERS,
+  EMPTY_COURSE_MANAGEMENT,
+  EMPTY_DIRECTOR_PROFILE,
   SYSTEM_ADMIN_PROFILE,
 } from '../data/defaultDirectorData';
 import { generateLevelPerformanceReport } from '../utils/directorReportsEngine';
@@ -108,7 +116,7 @@ import {
 } from '../utils/academicEngine';
 import { validateEnrollmentSlipAgainstLevel } from '../utils/enrollmentYearValidation';
 import { evaluateEnrollmentSlipWorkload } from '../utils/enrollmentSlipActivation';
-import { clearProofBlobsByPrefixes, saveArchivedFileLocally } from '../utils/fileStorage';
+import { clearAllProofBlobsLocally, clearProofBlobsByPrefixes, saveArchivedFileLocally } from '../utils/fileStorage';
 
 export interface AdminStudentSummary {
   uid: string;
@@ -164,12 +172,15 @@ interface AcademicContextValue {
     options?: { provinceId?: string; districtId?: string; logoUrl?: string }
   ) => Promise<CatalogUniversity>;
   updateUniversityLogo: (universityId: string, logoUrl: string) => Promise<void>;
+  deleteUniversity: (universityId: string) => Promise<void>;
   createFaculty: (universityId: string, name: string) => Promise<CatalogFaculty>;
+  deleteFaculty: (universityId: string, facultyId: string) => Promise<void>;
   createCourse: (
     universityId: string,
     facultyId: string,
     data: { name: string; academicDegree: string; durationYears: number; totalSemesters: number; regime?: StudyRegime }
   ) => Promise<CatalogCourse>;
+  deleteCourse: (universityId: string, facultyId: string, courseId: string) => Promise<void>;
   registerStudentProfile: (
     input: Omit<StudentProfile, 'uid' | 'currentSemester' | 'curriculumLoaded' | 'courseCompleted' | 'createdAt' | 'updatedAt'>
   ) => Promise<void>;
@@ -346,6 +357,8 @@ interface AcademicContextValue {
     courses: StoredCoursePlanItem[],
     options?: { universityAcronym?: string; sourceFileName?: string }
   ) => void;
+  deleteCourseCurriculumPlan: (courseKey: string, courseName?: string) => Promise<void>;
+  isCurriculumPlanDisabled: (courseId?: string, courseName?: string) => boolean;
   getCourseCurriculumPlan: (courseId?: string, courseName?: string) => StoredCoursePlan | null;
   getLevelPerformanceReport: (level: number) => LevelPerformanceReport;
   dbConnected: boolean;
@@ -363,11 +376,49 @@ interface AcademicContextValue {
     firestoreConnected: boolean;
     deletedStudentsCount: number;
   }>;
+  clearAllTestDataFromSystem: () => Promise<{
+    firestoreDeleted: number;
+    localCleared: number;
+    firestoreConnected: boolean;
+  }>;
+}
+
+const TEST_DATA_CLEARED_FLAG = 'sigpa_test_data_cleared_v1';
+let legacyTestCleanupRanThisBoot = false;
+
+function runOneTimeTestDataCleanup(): void {
+  if (legacyTestCleanupRanThisBoot) return;
+  legacyTestCleanupRanThisBoot = true;
+  try {
+    if (localStorage.getItem(TEST_DATA_CLEARED_FLAG) === 'true') return;
+    // Clear all legacy test/demo local data once while preserving Admin session and Memória Descritiva
+    clearAllStudentCredentials();
+    clearAllLocalStudentWorkspaces();
+    void clearAllProofBlobsLocally();
+    const keysToWipe = [
+      'academic_lecturers_v1',
+      'academic_subject_assignments_v1',
+      'academic_course_management_v1',
+      'academic_director_profile_v1',
+      'academic_registered_directors_v1',
+      'academic_director_authenticated_v1',
+      'sigpa_custom_universities_v1',
+      'sigpa_custom_course_plans_v1',
+    ];
+    keysToWipe.forEach((key) => localStorage.removeItem(key));
+    if (localStorage.getItem('academic_user_role_v1') !== 'admin') {
+      localStorage.removeItem('academic_user_role_v1');
+    }
+    localStorage.setItem(TEST_DATA_CLEARED_FLAG, 'true');
+  } catch {
+    // ignore storage errors
+  }
 }
 
 const AcademicContext = createContext<AcademicContextValue | null>(null);
 
 export function AcademicProvider({ children }: { children: React.ReactNode }) {
+  runOneTimeTestDataCleanup();
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [localStudentUid, setLocalStudentUid] = useState<string | null>(() => getActiveLocalStudentUid());
@@ -451,16 +502,27 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     loadCustomCoursePlansLocal()
   );
 
+  const [hiddenCatalog, setHiddenCatalog] = useState<HiddenCatalogConfig>(() =>
+    loadHiddenCatalogLocal()
+  );
+  const hiddenCatalogRef = useRef<HiddenCatalogConfig>(hiddenCatalog);
+  hiddenCatalogRef.current = hiddenCatalog;
+
   const [registeredDirectors, setRegisteredDirectors] = useState<CourseDirectorProfile[]>(() => {
     try {
       const saved = localStorage.getItem(REGISTERED_DIRECTORS_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (d: Partial<CourseDirectorProfile>) =>
+              Boolean(d && (d.fullName?.trim() || d.nuit?.trim()))
+          );
+        }
       }
-      return [DEFAULT_DIRECTOR_PROFILE];
+      return [];
     } catch {
-      return [DEFAULT_DIRECTOR_PROFILE];
+      return [];
     }
   });
 
@@ -470,14 +532,14 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       if (saved) {
         const parsed = JSON.parse(saved) as Partial<CourseDirectorProfile>;
         return {
-          ...DEFAULT_DIRECTOR_PROFILE,
+          ...EMPTY_DIRECTOR_PROFILE,
           ...parsed,
           nuit: parsed.nuit || DEFAULT_DIRECTOR_PROFILE.nuit,
         };
       }
-      return DEFAULT_DIRECTOR_PROFILE;
+      return EMPTY_DIRECTOR_PROFILE;
     } catch {
-      return DEFAULT_DIRECTOR_PROFILE;
+      return EMPTY_DIRECTOR_PROFILE;
     }
   });
 
@@ -685,12 +747,41 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     uploadedDocuments,
   ]);
 
+  const persistHiddenCatalogToDb = useCallback(async (cfg: HiddenCatalogConfig, ownerUid: string) => {
+    await setDoc(doc(db, 'systemCatalogConfig', 'hidden_catalog'), {
+      configId: 'hidden_catalog',
+      hiddenUniversityIds: cfg.universityIds.slice(0, 200),
+      hiddenFacultyIds: cfg.facultyIds.slice(0, 500),
+      hiddenCourseIds: cfg.courseIds.slice(0, 1000),
+      disabledCurriculumCourseKeys: cfg.disabledCurriculumKeys.slice(0, 1000),
+      updatedBy: ownerUid,
+      updatedAt: serverTimestamp(),
+    });
+  }, []);
+
   const loadCustomCatalog = useCallback(async () => {
     const localUnivs = loadCustomUniversitiesLocal();
     try {
-      const univSnap = await getDocs(
-        query(collection(db, 'universities'), where('isActive', '==', true), limit(50))
-      );
+      const [univSnap, hiddenSnap] = await Promise.all([
+        getDocs(query(collection(db, 'universities'), where('isActive', '==', true), limit(100))),
+        getDoc(doc(db, 'systemCatalogConfig', 'hidden_catalog')).catch(() => null),
+      ]);
+
+      if (hiddenSnap && hiddenSnap.exists()) {
+        const hData = hiddenSnap.data();
+        const cloudHidden: HiddenCatalogConfig = {
+          universityIds: Array.isArray(hData.hiddenUniversityIds) ? hData.hiddenUniversityIds.map(String) : [],
+          facultyIds: Array.isArray(hData.hiddenFacultyIds) ? hData.hiddenFacultyIds.map(String) : [],
+          courseIds: Array.isArray(hData.hiddenCourseIds) ? hData.hiddenCourseIds.map(String) : [],
+          disabledCurriculumKeys: Array.isArray(hData.disabledCurriculumCourseKeys)
+            ? hData.disabledCurriculumCourseKeys.map(String)
+            : [],
+        };
+        hiddenCatalogRef.current = cloudHidden;
+        setHiddenCatalog(cloudHidden);
+        saveHiddenCatalogLocal(cloudHidden);
+      }
+
       const univList: CatalogUniversity[] = [];
       for (const uDoc of univSnap.docs) {
         const uData = uDoc.data();
@@ -698,7 +789,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
           query(
             collection(db, 'universities', uDoc.id, 'faculties'),
             where('isActive', '==', true),
-            limit(50)
+            limit(100)
           )
         );
         const faculties: CatalogFaculty[] = [];
@@ -708,7 +799,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
             query(
               collection(db, 'universities', uDoc.id, 'faculties', fDoc.id, 'courses'),
               where('isActive', '==', true),
-              limit(50)
+              limit(100)
             )
           );
           const courses: CatalogCourse[] = crsSnap.docs.map((cDoc) => {
@@ -721,6 +812,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
               academicDegree: cData.academicDegree,
               durationYears: cData.durationYears,
               totalSemesters: cData.totalSemesters,
+              regime: cData.regime,
               isCustom: true,
             };
           });
@@ -1197,6 +1289,23 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         // ignore
       }
 
+      // 7. Hidden catalog config (if owner connected)
+      const currentHidden = hiddenCatalogRef.current;
+      if (
+        fbUser.email?.toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase() &&
+        (currentHidden.universityIds.length > 0 ||
+          currentHidden.facultyIds.length > 0 ||
+          currentHidden.courseIds.length > 0 ||
+          currentHidden.disabledCurriculumKeys.length > 0)
+      ) {
+        try {
+          await persistHiddenCatalogToDb(currentHidden, uid);
+          syncedCount++;
+        } catch {
+          // ignore
+        }
+      }
+
       await loadCustomCatalog();
       await loadCurriculumPlansFromFirestore();
       await loadInstitutionalDataFromFirestore(uid);
@@ -1214,6 +1323,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     persistLecturerToDb,
     persistAssignmentToDb,
     persistCourseSettingsToDb,
+    persistHiddenCatalogToDb,
     loadCustomCatalog,
     loadCurriculumPlansFromFirestore,
     loadInstitutionalDataFromFirestore,
@@ -1552,6 +1662,199 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     };
   }, [isAdminAuthenticated, currentRole, profile?.uid, localStudentUid]);
 
+  const clearAllTestDataFromSystem = useCallback(async (): Promise<{
+    firestoreDeleted: number;
+    localCleared: number;
+    firestoreConnected: boolean;
+  }> => {
+    if (!isAdminAuthenticated || currentRole !== 'admin') {
+      throw new Error('Apenas o Administrador do Sistema pode executar a limpeza total.');
+    }
+
+    const fbUser = auth.currentUser;
+    const isOwnerSignedIn = Boolean(
+      fbUser?.email && fbUser.email.toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase()
+    );
+
+    let firestoreDeleted = 0;
+    if (isOwnerSignedIn && fbUser) {
+      setDbSyncing(true);
+      try {
+        const deleteQueryInChunks = async (
+          colRef: ReturnType<typeof collection>
+        ): Promise<number> => {
+          let total = 0;
+          while (true) {
+            const snap = await getDocs(query(colRef, limit(200)));
+            if (snap.empty) break;
+            const batch = writeBatch(db);
+            snap.docs.forEach((d) => batch.delete(d.ref));
+            await batch.commit();
+            total += snap.size;
+            if (snap.size < 200) break;
+          }
+          return total;
+        };
+
+        // 1. Delete all students + all student subcollections (Memória Descritiva / memoriaMetadata is NEVER deleted!)
+        const studentSubcollections = [
+          'curriculumCourses',
+          'semesters',
+          'semesterSubjects',
+          'academicHistory',
+          'auditLogs',
+          'uploadedDocuments',
+          'lecturerEvaluations',
+        ];
+        while (true) {
+          const studentsSnap = await getDocs(query(collection(db, 'students'), limit(100)));
+          if (studentsSnap.empty) break;
+          for (const studentDoc of studentsSnap.docs) {
+            for (const sub of studentSubcollections) {
+              firestoreDeleted += await deleteQueryInChunks(
+                collection(db, 'students', studentDoc.id, sub)
+              );
+            }
+            await deleteDoc(studentDoc.ref);
+            firestoreDeleted += 1;
+          }
+          if (studentsSnap.size < 100) break;
+        }
+
+        // 2. Delete all cross-device auth index tokens
+        firestoreDeleted += await deleteQueryInChunks(collection(db, 'studentAuthIndex'));
+
+        // 3. Delete all course chat rooms and their messages
+        while (true) {
+          const roomsSnap = await getDocs(query(collection(db, 'courseChats'), limit(100)));
+          if (roomsSnap.empty) break;
+          for (const roomDoc of roomsSnap.docs) {
+            firestoreDeleted += await deleteQueryInChunks(
+              collection(db, 'courseChats', roomDoc.id, 'messages')
+            );
+            await deleteDoc(roomDoc.ref);
+            firestoreDeleted += 1;
+          }
+          if (roomsSnap.size < 100) break;
+        }
+
+        // 4. Delete institutional test/user collections
+        const topCollections = [
+          'directors',
+          'lecturers',
+          'subjectAssignments',
+          'courseSettings',
+          'curriculumPlans',
+        ];
+        for (const colName of topCollections) {
+          firestoreDeleted += await deleteQueryInChunks(collection(db, colName));
+        }
+
+        // 5. Delete custom universities, faculties and courses
+        while (true) {
+          const univSnap = await getDocs(query(collection(db, 'universities'), limit(100)));
+          if (univSnap.empty) break;
+          for (const uDoc of univSnap.docs) {
+            while (true) {
+              const facSnap = await getDocs(
+                query(collection(db, 'universities', uDoc.id, 'faculties'), limit(100))
+              );
+              if (facSnap.empty) break;
+              for (const fDoc of facSnap.docs) {
+                firestoreDeleted += await deleteQueryInChunks(
+                  collection(db, 'universities', uDoc.id, 'faculties', fDoc.id, 'courses')
+                );
+                await deleteDoc(fDoc.ref);
+                firestoreDeleted += 1;
+              }
+              if (facSnap.size < 100) break;
+            }
+            await deleteDoc(uDoc.ref);
+            firestoreDeleted += 1;
+          }
+          if (univSnap.size < 100) break;
+        }
+        // 6. Delete hidden catalog configuration doc if present
+        try {
+          await deleteDoc(doc(db, 'systemCatalogConfig', 'hidden_catalog'));
+          firestoreDeleted += 1;
+        } catch {
+          // ignore if not present
+        }
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        if (code === 'permission-denied' || String(err).toLowerCase().includes('permission')) {
+          throw new Error(
+            `Apenas o proprietário do sistema (${SYSTEM_ADMIN_PROFILE.email}) tem permissão para limpar todos os dados na base de dados.`
+          );
+        }
+        throw err;
+      } finally {
+        setDbSyncing(false);
+      }
+    }
+
+    // 7. Clear all local browser data (preserving Admin auth & Memória Descritiva!)
+    let localCleared = 0;
+    localCleared += clearAllStudentCredentials();
+    localCleared += clearAllLocalStudentWorkspaces();
+    localCleared += await clearAllProofBlobsLocally();
+
+    const localKeysToRemove = [
+      LECTURERS_STORAGE_KEY,
+      ASSIGNMENTS_STORAGE_KEY,
+      COURSE_MGMT_STORAGE_KEY,
+      DIRECTOR_PROFILE_STORAGE_KEY,
+      REGISTERED_DIRECTORS_STORAGE_KEY,
+      DIRECTOR_AUTH_KEY,
+      'sigpa_custom_universities_v1',
+      'sigpa_custom_course_plans_v1',
+      'sigpa_hidden_catalog_v1',
+    ];
+    try {
+      localKeysToRemove.forEach((key) => {
+        if (localStorage.getItem(key) !== null) {
+          localStorage.removeItem(key);
+          localCleared += 1;
+        }
+      });
+      localStorage.setItem(TEST_DATA_CLEARED_FLAG, 'true');
+    } catch {
+      // ignore
+    }
+
+    // 8. Reset in-memory application state while keeping Admin authenticated
+    pendingLoginRef.current = null;
+    setLocalStudentUid(null);
+    setIsCredentialsConfirmed(false);
+    setIsRegisteringProfile(false);
+    setAwaitingRegistrationConfirm(false);
+    setActiveSessionConfirmed(false);
+    setProfile(null);
+    setCurriculum([]);
+    setSemesters([]);
+    setSubjects([]);
+    setHistory([]);
+    setAuditLogs([]);
+    setUploadedDocuments([]);
+    setRegisteredDirectors([]);
+    setDirectorProfile(EMPTY_DIRECTOR_PROFILE);
+    setCourseManagement(EMPTY_COURSE_MANAGEMENT);
+    setLecturers([]);
+    setSubjectAssignments([]);
+    setCustomUniversities([]);
+    setCustomCoursePlans({});
+    hiddenCatalogRef.current = { ...EMPTY_HIDDEN_CATALOG };
+    setHiddenCatalog({ ...EMPTY_HIDDEN_CATALOG });
+    setIsDirectorAuthenticated(false);
+
+    return {
+      firestoreDeleted,
+      localCleared,
+      firestoreConnected: isOwnerSignedIn,
+    };
+  }, [isAdminAuthenticated, currentRole]);
+
   // Load public non-PII catalog and curriculum plans immediately on startup from Firestore
   useEffect(() => {
     if (!authReady) return;
@@ -1780,22 +2083,39 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
   }, [authReady, firebaseUser, loadCustomCatalog]);
 
   const universities = useMemo(() => {
+    const hiddenUnivs = new Set(hiddenCatalog.universityIds);
+    const hiddenFacs = new Set(hiddenCatalog.facultyIds);
+    const hiddenCourses = new Set(hiddenCatalog.courseIds);
+
     const map = new Map<string, CatalogUniversity>();
     for (const u of BUILTIN_UNIVERSITIES) {
+      if (hiddenUnivs.has(u.id)) continue;
       map.set(u.id, {
         ...u,
-        faculties: u.faculties.map((f) => ({ ...f, courses: [...f.courses] })),
+        faculties: u.faculties
+          .filter((f) => !hiddenFacs.has(f.id))
+          .map((f) => ({
+            ...f,
+            courses: f.courses.filter((c) => !hiddenCourses.has(c.id)),
+          })),
       });
     }
     for (const cu of customUniversities) {
+      if (hiddenUnivs.has(cu.id)) continue;
+      const filteredFaculties = cu.faculties
+        .filter((f) => !hiddenFacs.has(f.id))
+        .map((f) => ({
+          ...f,
+          courses: f.courses.filter((c) => !hiddenCourses.has(c.id)),
+        }));
       const existing = map.get(cu.id);
       if (!existing) {
-        map.set(cu.id, cu);
+        map.set(cu.id, { ...cu, faculties: filteredFaculties });
       } else {
         if (cu.logoUrl) {
           existing.logoUrl = cu.logoUrl;
         }
-        for (const cf of cu.faculties) {
+        for (const cf of filteredFaculties) {
           const ef = existing.faculties.find((f) => f.id === cf.id);
           if (!ef) {
             existing.faculties.push(cf);
@@ -1810,7 +2130,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       }
     }
     return Array.from(map.values());
-  }, [customUniversities]);
+  }, [customUniversities, hiddenCatalog]);
 
   const writeAuditLog = useCallback(
     async (action: string, details: string, semesterNumber: number) => {
@@ -2703,7 +3023,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         courseCode: codeNorm,
         courseName: courseName.trim(),
         semesterNumber,
-        academicYear: courseManagement.academicCalendarYear || '2024/2025',
+        academicYear: courseManagement.academicCalendarYear || String(new Date().getFullYear()),
         turma: turma.trim() || 'Turma A',
         primaryLecturerId: lecturerId,
         primaryLecturerName: lecturerName.trim(),
@@ -2994,6 +3314,22 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const isCurriculumPlanDisabled = useCallback(
+    (courseId?: string, courseName?: string): boolean => {
+      const disabled = new Set(hiddenCatalog.disabledCurriculumKeys);
+      if (disabled.size === 0) return false;
+      if (courseId && (disabled.has(courseId) || disabled.has(sanitizeId(courseId)))) {
+        return true;
+      }
+      if (courseName) {
+        const sName = sanitizeId(courseName);
+        if (sName && disabled.has(sName)) return true;
+      }
+      return false;
+    },
+    [hiddenCatalog.disabledCurriculumKeys]
+  );
+
   const saveCourseCurriculumPlan = useCallback(
     (
       courseKey: string,
@@ -3002,6 +3338,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       options?: { universityAcronym?: string; sourceFileName?: string }
     ) => {
       const safeKey = sanitizeId(courseKey) || sanitizeId(courseName) || 'custom_course';
+      const safeNameKey = sanitizeId(courseName);
       const entry: StoredCoursePlan = {
         courseKey: safeKey,
         courseName: courseName.trim(),
@@ -3015,11 +3352,94 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         saveCustomCoursePlansLocal(next);
         return next;
       });
+      // Re-enable if this course plan was previously deleted/disabled
+      const keysToClear = new Set([courseKey, safeKey, safeNameKey].filter(Boolean));
+      if (hiddenCatalogRef.current.disabledCurriculumKeys.some((k) => keysToClear.has(k))) {
+        const nextHidden: HiddenCatalogConfig = {
+          ...hiddenCatalogRef.current,
+          disabledCurriculumKeys: hiddenCatalogRef.current.disabledCurriculumKeys.filter(
+            (k) => !keysToClear.has(k)
+          ),
+        };
+        hiddenCatalogRef.current = nextHidden;
+        setHiddenCatalog(nextHidden);
+        saveHiddenCatalogLocal(nextHidden);
+        const fbUser = auth.currentUser;
+        if (
+          fbUser?.emailVerified &&
+          fbUser.email?.toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase()
+        ) {
+          persistHiddenCatalogToDb(nextHidden, fbUser.uid).catch(() => {});
+        }
+      }
       if (auth.currentUser) {
         persistCurriculumPlanToDb(entry, auth.currentUser.uid).catch(() => {});
       }
     },
-    [persistCurriculumPlanToDb]
+    [persistCurriculumPlanToDb, persistHiddenCatalogToDb]
+  );
+
+  const deleteCourseCurriculumPlan = useCallback(
+    async (courseKey: string, courseName?: string): Promise<void> => {
+      if (!isAdminAuthenticated || currentRole !== 'admin') {
+        throw new Error('Apenas o Administrador do Sistema pode excluir planos curriculares.');
+      }
+      const safeKey = sanitizeId(courseKey);
+      const safeNameKey = courseName ? sanitizeId(courseName) : '';
+      const normName = (courseName || '').trim().toLowerCase();
+
+      const keysToDelete = new Set<string>();
+      if (courseKey) keysToDelete.add(courseKey);
+      if (safeKey) keysToDelete.add(safeKey);
+      if (safeNameKey) keysToDelete.add(safeNameKey);
+
+      setCustomCoursePlans((prev) => {
+        const next: Record<string, StoredCoursePlan> = {};
+        for (const [k, plan] of Object.entries(prev)) {
+          const matchesKey = keysToDelete.has(k) || keysToDelete.has(plan.courseKey);
+          const matchesName = normName && plan.courseName.trim().toLowerCase() === normName;
+          if (matchesKey || matchesName) {
+            keysToDelete.add(k);
+            if (plan.courseKey) keysToDelete.add(plan.courseKey);
+          } else {
+            next[k] = plan;
+          }
+        }
+        saveCustomCoursePlansLocal(next);
+        return next;
+      });
+
+      const keysToDisable = Array.from(keysToDelete).filter(Boolean);
+      const nextDisabled = Array.from(
+        new Set([...hiddenCatalogRef.current.disabledCurriculumKeys, ...keysToDisable])
+      );
+      const nextHidden: HiddenCatalogConfig = {
+        ...hiddenCatalogRef.current,
+        disabledCurriculumKeys: nextDisabled,
+      };
+      hiddenCatalogRef.current = nextHidden;
+      setHiddenCatalog(nextHidden);
+      saveHiddenCatalogLocal(nextHidden);
+
+      const fbUser = auth.currentUser;
+      const isOwnerSignedIn = Boolean(
+        fbUser?.emailVerified &&
+          fbUser.email?.toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase()
+      );
+      if (isOwnerSignedIn && fbUser) {
+        for (const key of keysToDisable) {
+          const sKey = sanitizeId(key);
+          if (!sKey) continue;
+          try {
+            await deleteDoc(doc(db, 'curriculumPlans', sKey));
+          } catch {
+            // ignore missing doc
+          }
+        }
+        await persistHiddenCatalogToDb(nextHidden, fbUser.uid);
+      }
+    },
+    [isAdminAuthenticated, currentRole, persistHiddenCatalogToDb]
   );
 
   const getCourseCurriculumPlan = useCallback(
@@ -3052,7 +3472,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
 
       return generateLevelPerformanceReport({
         level,
-        academicYear: courseManagement.academicCalendarYear || '2024/2025',
+        academicYear: courseManagement.academicCalendarYear || String(new Date().getFullYear()),
         curriculum,
         subjects,
         history,
@@ -3154,6 +3574,70 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const deleteUniversity = async (universityId: string): Promise<void> => {
+    if (!isAdminAuthenticated || currentRole !== 'admin') {
+      throw new Error('Apenas o Administrador do Sistema pode excluir instituições.');
+    }
+    const cleanUnivId = sanitizeId(universityId);
+    if (!cleanUnivId) throw new Error('Identificador de instituição inválido.');
+
+    const targetFromView = universities.find((u) => u.id === cleanUnivId);
+    const targetFromBuiltin = BUILTIN_UNIVERSITIES.find((u) => u.id === cleanUnivId);
+    const facultyIdsToClean = Array.from(
+      new Set([
+        ...(targetFromView?.faculties.map((f) => f.id) || []),
+        ...(targetFromBuiltin?.faculties.map((f) => f.id) || []),
+      ])
+    );
+
+    // Remove from local custom universities
+    setCustomUniversities((prev) => {
+      const next = prev.filter((u) => u.id !== cleanUnivId);
+      saveCustomUniversitiesLocal(next);
+      return next;
+    });
+
+    // If it exists in built-in catalog, record in hiddenCatalog so it stays excluded
+    let nextHidden = hiddenCatalogRef.current;
+    if (targetFromBuiltin && !nextHidden.universityIds.includes(cleanUnivId)) {
+      nextHidden = {
+        ...nextHidden,
+        universityIds: [...nextHidden.universityIds, cleanUnivId],
+      };
+      hiddenCatalogRef.current = nextHidden;
+      setHiddenCatalog(nextHidden);
+      saveHiddenCatalogLocal(nextHidden);
+    }
+
+    const fbUser = auth.currentUser;
+    const isOwnerSignedIn = Boolean(
+      fbUser?.emailVerified &&
+        fbUser.email?.toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase()
+    );
+    if (isOwnerSignedIn && fbUser) {
+      try {
+        const facSnap = await getDocs(query(collection(db, 'universities', cleanUnivId, 'faculties'), limit(100)));
+        const allFacIds = new Set([...facultyIdsToClean, ...facSnap.docs.map((d) => d.id)]);
+        for (const facId of allFacIds) {
+          const crsSnap = await getDocs(
+            query(collection(db, 'universities', cleanUnivId, 'faculties', facId, 'courses'), limit(100))
+          );
+          for (const cDoc of crsSnap.docs) {
+            await deleteDoc(cDoc.ref);
+          }
+          await deleteDoc(doc(db, 'universities', cleanUnivId, 'faculties', facId)).catch(() => {});
+        }
+        await deleteDoc(doc(db, 'universities', cleanUnivId)).catch(() => {});
+        if (targetFromBuiltin) {
+          await persistHiddenCatalogToDb(nextHidden, fbUser.uid);
+        }
+        await loadCustomCatalog();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `universities/${cleanUnivId}`);
+      }
+    }
+  };
+
   const createFaculty = async (universityId: string, name: string): Promise<CatalogFaculty> => {
     const facultyId = sanitizeId(`fac_${name}_${Date.now().toString(36)}`);
     const created: CatalogFaculty = {
@@ -3193,20 +3677,18 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     // Ensure parent university exists in Firestore if it came from builtin catalog
     const builtinUniv = BUILTIN_UNIVERSITIES.find((u) => u.id === universityId);
     if (builtinUniv) {
-      await setDoc(
-        doc(db, 'universities', universityId),
-        {
+      const uRef = doc(db, 'universities', universityId);
+      const uSnap = await getDoc(uRef).catch(() => null);
+      if (!uSnap || !uSnap.exists()) {
+        await setDoc(uRef, {
           name: builtinUniv.name,
           acronym: builtinUniv.acronym,
           isActive: true,
           createdBy: firebaseUser.uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        },
-        { merge: false }
-      ).catch(() => {
-        // already exists
-      });
+        }).catch(() => {});
+      }
     }
 
     const path = `universities/${universityId}/faculties/${facultyId}`;
@@ -3222,6 +3704,62 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       return created;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  };
+
+  const deleteFaculty = async (universityId: string, facultyId: string): Promise<void> => {
+    if (!isAdminAuthenticated || currentRole !== 'admin') {
+      throw new Error('Apenas o Administrador do Sistema pode excluir faculdades.');
+    }
+    const cleanUnivId = sanitizeId(universityId);
+    const cleanFacId = sanitizeId(facultyId);
+    if (!cleanUnivId || !cleanFacId) throw new Error('Identificador de faculdade inválido.');
+
+    setCustomUniversities((prev) => {
+      const next = prev.map((u) =>
+        u.id === cleanUnivId
+          ? { ...u, faculties: u.faculties.filter((f) => f.id !== cleanFacId) }
+          : u
+      );
+      saveCustomUniversitiesLocal(next);
+      return next;
+    });
+
+    const isBuiltinFaculty = BUILTIN_UNIVERSITIES.some(
+      (u) => u.id === cleanUnivId && u.faculties.some((f) => f.id === cleanFacId)
+    );
+    let nextHidden = hiddenCatalogRef.current;
+    if (isBuiltinFaculty && !nextHidden.facultyIds.includes(cleanFacId)) {
+      nextHidden = {
+        ...nextHidden,
+        facultyIds: [...nextHidden.facultyIds, cleanFacId],
+      };
+      hiddenCatalogRef.current = nextHidden;
+      setHiddenCatalog(nextHidden);
+      saveHiddenCatalogLocal(nextHidden);
+    }
+
+    const fbUser = auth.currentUser;
+    const isOwnerSignedIn = Boolean(
+      fbUser?.emailVerified &&
+        fbUser.email?.toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase()
+    );
+    if (isOwnerSignedIn && fbUser) {
+      try {
+        const crsSnap = await getDocs(
+          query(collection(db, 'universities', cleanUnivId, 'faculties', cleanFacId, 'courses'), limit(100))
+        );
+        for (const cDoc of crsSnap.docs) {
+          await deleteDoc(cDoc.ref);
+        }
+        await deleteDoc(doc(db, 'universities', cleanUnivId, 'faculties', cleanFacId)).catch(() => {});
+        if (isBuiltinFaculty) {
+          await persistHiddenCatalogToDb(nextHidden, fbUser.uid);
+        }
+        await loadCustomCatalog();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `universities/${cleanUnivId}/faculties/${cleanFacId}`);
+      }
     }
   };
 
@@ -3281,23 +3819,31 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     // Ensure parent university & faculty exist in Firestore if from builtin catalog
     const builtinUniv = BUILTIN_UNIVERSITIES.find((u) => u.id === universityId);
     if (builtinUniv) {
-      await setDoc(doc(db, 'universities', universityId), {
-        name: builtinUniv.name,
-        acronym: builtinUniv.acronym,
-        isActive: true,
-        createdBy: firebaseUser.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
-      const builtinFac = builtinUniv.faculties.find((f) => f.id === facultyId);
-      if (builtinFac) {
-        await setDoc(doc(db, 'universities', universityId, 'faculties', facultyId), {
-          universityId,
-          name: builtinFac.name,
+      const uRef = doc(db, 'universities', universityId);
+      const uSnap = await getDoc(uRef).catch(() => null);
+      if (!uSnap || !uSnap.exists()) {
+        await setDoc(uRef, {
+          name: builtinUniv.name,
+          acronym: builtinUniv.acronym,
           isActive: true,
           createdBy: firebaseUser.uid,
           createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         }).catch(() => {});
+      }
+      const builtinFac = builtinUniv.faculties.find((f) => f.id === facultyId);
+      if (builtinFac) {
+        const fRef = doc(db, 'universities', universityId, 'faculties', facultyId);
+        const fSnap = await getDoc(fRef).catch(() => null);
+        if (!fSnap || !fSnap.exists()) {
+          await setDoc(fRef, {
+            universityId,
+            name: builtinFac.name,
+            isActive: true,
+            createdBy: firebaseUser.uid,
+            createdAt: serverTimestamp(),
+          }).catch(() => {});
+        }
       }
     }
 
@@ -3319,6 +3865,90 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       return created;
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, path);
+    }
+  };
+
+  const deleteCourse = async (
+    universityId: string,
+    facultyId: string,
+    courseId: string
+  ): Promise<void> => {
+    if (!isAdminAuthenticated || currentRole !== 'admin') {
+      throw new Error('Apenas o Administrador do Sistema pode excluir cursos.');
+    }
+    const cleanUnivId = sanitizeId(universityId);
+    const cleanFacId = sanitizeId(facultyId);
+    const cleanCourseId = sanitizeId(courseId);
+    if (!cleanUnivId || !cleanFacId || !cleanCourseId) {
+      throw new Error('Identificador de curso inválido.');
+    }
+
+    setCustomUniversities((prev) => {
+      const next = prev.map((u) =>
+        u.id === cleanUnivId
+          ? {
+              ...u,
+              faculties: u.faculties.map((f) =>
+                f.id === cleanFacId
+                  ? { ...f, courses: f.courses.filter((c) => c.id !== cleanCourseId) }
+                  : f
+              ),
+            }
+          : u
+      );
+      saveCustomUniversitiesLocal(next);
+      return next;
+    });
+
+    // Clean any custom curriculum plan strictly keyed by this courseId
+    setCustomCoursePlans((prev) => {
+      if (!prev[cleanCourseId]) return prev;
+      const next = { ...prev };
+      delete next[cleanCourseId];
+      saveCustomCoursePlansLocal(next);
+      return next;
+    });
+
+    const isBuiltinCourse = BUILTIN_UNIVERSITIES.some(
+      (u) =>
+        u.id === cleanUnivId &&
+        u.faculties.some(
+          (f) => f.id === cleanFacId && f.courses.some((c) => c.id === cleanCourseId)
+        )
+    );
+    let nextHidden = hiddenCatalogRef.current;
+    if (isBuiltinCourse && !nextHidden.courseIds.includes(cleanCourseId)) {
+      nextHidden = {
+        ...nextHidden,
+        courseIds: [...nextHidden.courseIds, cleanCourseId],
+      };
+      hiddenCatalogRef.current = nextHidden;
+      setHiddenCatalog(nextHidden);
+      saveHiddenCatalogLocal(nextHidden);
+    }
+
+    const fbUser = auth.currentUser;
+    const isOwnerSignedIn = Boolean(
+      fbUser?.emailVerified &&
+        fbUser.email?.toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase()
+    );
+    if (isOwnerSignedIn && fbUser) {
+      try {
+        await deleteDoc(
+          doc(db, 'universities', cleanUnivId, 'faculties', cleanFacId, 'courses', cleanCourseId)
+        ).catch(() => {});
+        await deleteDoc(doc(db, 'curriculumPlans', cleanCourseId)).catch(() => {});
+        if (isBuiltinCourse) {
+          await persistHiddenCatalogToDb(nextHidden, fbUser.uid);
+        }
+        await loadCustomCatalog();
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.DELETE,
+          `universities/${cleanUnivId}/faculties/${cleanFacId}/courses/${cleanCourseId}`
+        );
+      }
     }
   };
 
@@ -3403,28 +4033,31 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       normalizedProfileFields.curriculumPlanFileUploadedAt = String(input.curriculumPlanFileUploadedAt).trim().slice(0, 40);
     }
 
-    // Match custom admin-uploaded course plan first, then built-in curriculum template
+    // Match custom admin-uploaded course plan first, then built-in curriculum template (unless deleted by Admin)
     const adminPlan = getCourseCurriculumPlan(courseId, courseName);
+    const planDisabled = !adminPlan && isCurriculumPlanDisabled(courseId, courseName);
     const normCourse = courseName.toLowerCase();
     let matchedTpl: { courses: CurriculumTemplateCourse[] } | null = null;
     if (adminPlan && adminPlan.courses.length > 0) {
       matchedTpl = { courses: adminPlan.courses };
-    } else if (normCourse.includes('informática aplicada') || normCourse.includes('informatica aplicada')) {
+    } else if (!planDisabled && (normCourse.includes('informática aplicada') || normCourse.includes('informatica aplicada'))) {
       matchedTpl = CURRICULUM_TEMPLATES.informatica_aplicada;
     } else if (
-      normCourse.includes('informática') ||
-      normCourse.includes('informatica') ||
-      normCourse.includes('computação') ||
-      normCourse.includes('computacao') ||
-      normCourse.includes('software')
+      !planDisabled &&
+      (normCourse.includes('informática') ||
+        normCourse.includes('informatica') ||
+        normCourse.includes('computação') ||
+        normCourse.includes('computacao') ||
+        normCourse.includes('software'))
     ) {
       matchedTpl = CURRICULUM_TEMPLATES.informatica;
     } else if (
-      normCourse.includes('gestão') ||
-      normCourse.includes('gestao') ||
-      normCourse.includes('economia') ||
-      normCourse.includes('administração') ||
-      normCourse.includes('administracao')
+      !planDisabled &&
+      (normCourse.includes('gestão') ||
+        normCourse.includes('gestao') ||
+        normCourse.includes('economia') ||
+        normCourse.includes('administração') ||
+        normCourse.includes('administracao'))
     ) {
       matchedTpl = CURRICULUM_TEMPLATES.gestao;
     }
@@ -6296,8 +6929,11 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     logout,
     createUniversity,
     updateUniversityLogo,
+    deleteUniversity,
     createFaculty,
+    deleteFaculty,
     createCourse,
+    deleteCourse,
     registerStudentProfile,
     createStudentAccountFromCover,
     updateStudentProfile,
@@ -6342,6 +6978,8 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     logoutAdmin,
     customCoursePlans,
     saveCourseCurriculumPlan,
+    deleteCourseCurriculumPlan,
+    isCurriculumPlanDisabled,
     getCourseCurriculumPlan,
     getLevelPerformanceReport,
     dbConnected,
@@ -6350,6 +6988,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     syncAllDataToFirestore,
     listAllStudentsForAdmin,
     deleteSelectedStudents,
+    clearAllTestDataFromSystem,
   };
 
   return <AcademicContext.Provider value={value}>{children}</AcademicContext.Provider>;

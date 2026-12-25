@@ -8,18 +8,23 @@ import React, {
   useState,
 } from 'react';
 import {
+  KNOWN_DISTRICT_COORDS,
   LiveLocationInfo,
+  PROVINCE_CAPITAL_COORDS,
   WeatherInfo,
   WeatherLocationsModal,
 } from '../components/WeatherLocationsModal';
+import { MOZAMBIQUE_PROVINCES_DISTRICTS } from '../data/mozambiqueProvinces';
 
-const LIVE_LOCATION_CACHE_KEY = 'sigpa_live_login_location_v4';
+const LIVE_LOCATION_CACHE_KEY = 'sigpa_live_login_location_v5';
 const LEGACY_CACHE_KEYS = [
   'sigpa_live_login_location_v1',
   'sigpa_live_login_location_v2',
   'sigpa_live_login_location_v3',
+  'sigpa_live_login_location_v4',
 ];
-const CACHE_TTL_MS = 15 * 60 * 1000;
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const WEATHER_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
 interface FallbackCoordEntry {
   keywords: string[];
@@ -41,9 +46,20 @@ const PROVINCE_FALLBACK_COORDS: FallbackCoordEntry[] = [
   { keywords: ['lichinga', 'niassa', 'cuamba'], lat: -13.3128, lon: 35.2406, fallback: { temp: 22, max: 26, min: 15 } },
 ];
 
+function normalizeForMatch(val?: string): string {
+  return (val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\(.*?\)/g, '')
+    .trim();
+}
+
 export function cleanAdminPrefix(val?: string, stripCity = false): string {
   if (!val) return '';
-  let out = val.replace(/^(prov[íi]ncia|distrito|region)\s+d[eoa]s?\s+/i, '').trim();
+  let out = val
+    .replace(/^(prov[íi]ncia|distrito|municipality|region|estado)\s+d[eoa]s?\s+/i, '')
+    .trim();
   if (stripCity) {
     out = out.replace(/^cidade\s+d[eoa]s?\s+/i, '').trim();
   }
@@ -53,17 +69,104 @@ export function cleanAdminPrefix(val?: string, stripCity = false): string {
 export function formatProvinceDistrictLabel(province?: string, district?: string): string {
   const p = cleanAdminPrefix(province, true);
   const d = cleanAdminPrefix(district, false);
-  const dCore = cleanAdminPrefix(district, true);
   if (p && d) {
-    if (p.toLowerCase() === d.toLowerCase()) {
-      return p.toUpperCase();
-    }
-    if (p.toLowerCase() === dCore.toLowerCase()) {
-      return `${p.toUpperCase()} · ${d.toUpperCase()}`;
-    }
-    return `${p.toUpperCase()} · ${d.toUpperCase()}`;
+    return `${p.toUpperCase()} / ${d.toUpperCase()}`;
   }
   return (p || d || '').toUpperCase();
+}
+
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function findNearestMozDistrictByCoords(
+  lat: number,
+  lon: number
+): { province: string; district: string } | null {
+  // Apenas aplicar mapa moçambicano se as coordenadas estiverem dentro ou próximas de Moçambique
+  if (lat < -27.5 || lat > -10.0 || lon < 29.8 || lon > 41.8) {
+    return null;
+  }
+
+  let bestDistKm = Infinity;
+  let bestMatch: { province: string; district: string } | null = null;
+
+  for (const prov of MOZAMBIQUE_PROVINCES_DISTRICTS) {
+    const provCoord = PROVINCE_CAPITAL_COORDS[prov.id];
+    if (provCoord) {
+      const distKm = haversineKm(lat, lon, provCoord.lat, provCoord.lon);
+      if (distKm < bestDistKm) {
+        bestDistKm = distKm;
+        bestMatch = {
+          province: cleanAdminPrefix(prov.name, true) || prov.name,
+          district: prov.districts[0]?.name || prov.name,
+        };
+      }
+    }
+    for (const dist of prov.districts) {
+      const coord = KNOWN_DISTRICT_COORDS[dist.id];
+      if (!coord) continue;
+      const distKm = haversineKm(lat, lon, coord.lat, coord.lon);
+      if (distKm < bestDistKm) {
+        bestDistKm = distKm;
+        bestMatch = {
+          province: cleanAdminPrefix(prov.name, true) || prov.name,
+          district: dist.name,
+        };
+      }
+    }
+  }
+
+  return bestMatch;
+}
+
+function resolveCoordsForProvinceDistrict(
+  province?: string,
+  district?: string,
+  universityName?: string
+): { lat: number; lon: number; fallback: WeatherInfo } | null {
+  const normProv = normalizeForMatch(province);
+  const normDist = normalizeForMatch(district);
+
+  for (const prov of MOZAMBIQUE_PROVINCES_DISTRICTS) {
+    const pNorm = normalizeForMatch(prov.name);
+    const provMatches = normProv && (pNorm.includes(normProv) || normProv.includes(pNorm));
+    for (const dist of prov.districts) {
+      const dNorm = normalizeForMatch(dist.name);
+      if (normDist && (dNorm === normDist || dNorm.includes(normDist) || normDist.includes(dNorm))) {
+        const dc = KNOWN_DISTRICT_COORDS[dist.id] || PROVINCE_CAPITAL_COORDS[prov.id];
+        if (dc) {
+          return {
+            lat: dc.lat,
+            lon: dc.lon,
+            fallback: { temp: 27, max: 31, min: 21 },
+          };
+        }
+      }
+    }
+    if (provMatches && PROVINCE_CAPITAL_COORDS[prov.id]) {
+      const pc = PROVINCE_CAPITAL_COORDS[prov.id];
+      return {
+        lat: pc.lat,
+        lon: pc.lon,
+        fallback: { temp: 27, max: 31, min: 21 },
+      };
+    }
+  }
+
+  const raw = [district, province, universityName].filter(Boolean).join(' ').toLowerCase();
+  const matched = PROVINCE_FALLBACK_COORDS.find((p) =>
+    p.keywords.some((kw) => raw.includes(kw))
+  );
+  return matched
+    ? { lat: matched.lat, lon: matched.lon, fallback: matched.fallback }
+    : null;
 }
 
 function clearLegacyLocationCaches(): void {
@@ -87,7 +190,6 @@ function readCachedLiveLocation(): { location: LiveLocationInfo; weather?: Weath
       detectedAt?: number;
     };
     const loc = parsed?.location;
-    // Apenas aceita cache de localização exacta (GPS real) ou escolha manual do utilizador — nunca IP (que em Moçambique devolve sempre Maputo)
     if (
       loc &&
       typeof loc.lat === 'number' &&
@@ -106,6 +208,8 @@ function readCachedLiveLocation(): { location: LiveLocationInfo; weather?: Weath
           lat: loc.lat,
           lon: loc.lon,
           source: loc.source,
+          accuracy: typeof loc.accuracy === 'number' ? loc.accuracy : undefined,
+          updatedAt: typeof loc.updatedAt === 'number' ? loc.updatedAt : parsed.detectedAt,
         },
         weather:
           parsed.weather && typeof parsed.weather.temp === 'number'
@@ -168,18 +272,25 @@ async function reverseGeocodeCoords(
         false
       );
 
-      if (province || district) {
+      if (province && district) {
         return { province, district };
+      }
+      if (province || district) {
+        const nearest = findNearestMozDistrictByCoords(lat, lon);
+        return {
+          province: province || nearest?.province || '',
+          district: district || nearest?.district || province,
+        };
       }
     }
   } catch {
     // Try secondary geocoder
   }
 
-  // 2. OpenStreetMap Nominatim fallback
+  // 2. OpenStreetMap Nominatim fallback (zoom=12 para capturar distrito com precisão)
   try {
     const nomRes = await fetch(
-      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&accept-language=pt&zoom=10`,
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&accept-language=pt&zoom=12`,
       { signal }
     );
     if (nomRes.ok) {
@@ -200,7 +311,74 @@ async function reverseGeocodeCoords(
         false
       );
       if (province || district) {
-        return { province, district };
+        const nearest = findNearestMozDistrictByCoords(lat, lon);
+        return {
+          province: province || nearest?.province || '',
+          district: district || nearest?.district || province,
+        };
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // 3. Fallback offline / local baseado nas coordenadas conhecidas de Moçambique
+  const nearest = findNearestMozDistrictByCoords(lat, lon);
+  if (nearest) {
+    return nearest;
+  }
+
+  return {
+    province: 'Local GPS',
+    district: `${lat.toFixed(2)}, ${lon.toFixed(2)}`,
+  };
+}
+
+async function fetchIpLocationFallback(
+  signal?: AbortSignal
+): Promise<LiveLocationInfo | null> {
+  try {
+    const res = await fetch('https://ipwho.is/?lang=pt', { signal });
+    if (res.ok) {
+      const data = await res.json();
+      if (
+        data?.success !== false &&
+        typeof data.latitude === 'number' &&
+        typeof data.longitude === 'number'
+      ) {
+        const province = cleanAdminPrefix(data.region || data.country || '', true);
+        const district = cleanAdminPrefix(data.city || data.region || '', false);
+        return {
+          province: province || data.country || 'Local Actual',
+          district: district || province || 'Sede',
+          lat: data.latitude,
+          lon: data.longitude,
+          source: 'ip',
+          updatedAt: Date.now(),
+        };
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    const res = await fetch('https://get.geojs.io/v1/ip/geo.json', { signal });
+    if (res.ok) {
+      const data = await res.json();
+      const lat = Number(data?.latitude);
+      const lon = Number(data?.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        const province = cleanAdminPrefix(data.region || data.country || '', true);
+        const district = cleanAdminPrefix(data.city || data.region || '', false);
+        return {
+          province: province || data.country || 'Local Actual',
+          district: district || province || 'Sede',
+          lat,
+          lon,
+          source: 'ip',
+          updatedAt: Date.now(),
+        };
       }
     }
   } catch {
@@ -217,12 +395,15 @@ async function fetchOpenMeteoWeather(
 ): Promise<WeatherInfo | null> {
   try {
     const res = await fetch(
-      `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current_weather=true&daily=temperature_2m_max,temperature_2m_min&timezone=auto`,
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m&current_weather=true&daily=temperature_2m_max,temperature_2m_min&timezone=auto`,
       { signal }
     );
     if (!res.ok) return null;
     const data = await res.json();
-    const curr = data?.current_weather?.temperature;
+    const curr =
+      typeof data?.current?.temperature_2m === 'number'
+        ? data.current.temperature_2m
+        : data?.current_weather?.temperature;
     const max = data?.daily?.temperature_2m_max?.[0];
     const min = data?.daily?.temperature_2m_min?.[0];
     if (typeof curr !== 'number') return null;
@@ -281,8 +462,13 @@ export function LiveWeatherProvider({ children }: { children: React.ReactNode })
     fallback: WeatherInfo;
   } | null>(null);
 
+  const liveLocationRef = useRef<LiveLocationInfo>(liveLocation);
+  liveLocationRef.current = liveLocation;
+
   const manualOverrideRef = useRef<boolean>(cachedInit?.location?.source === 'manual');
   const mountAbortRef = useRef<AbortController | null>(null);
+  const watchIdRef = useRef<number | null>(null);
+  const lastGeoLookupRef = useRef<{ lat: number; lon: number; accuracy: number; at: number } | null>(null);
 
   const applyWeatherForCoords = useCallback(
     async (loc: LiveLocationInfo, signal?: AbortSignal) => {
@@ -290,8 +476,14 @@ export function LiveWeatherProvider({ children }: { children: React.ReactNode })
       const w = await fetchOpenMeteoWeather(loc.lat, loc.lon, signal);
       if (signal?.aborted) return;
       if (w) {
+        const stampedLoc: LiveLocationInfo = { ...loc, updatedAt: Date.now() };
         setWeather(w);
-        writeCachedLiveLocation(loc, w);
+        setLiveLocation((prev) =>
+          prev.lat === loc.lat && prev.lon === loc.lon
+            ? { ...prev, updatedAt: stampedLoc.updatedAt }
+            : prev
+        );
+        writeCachedLiveLocation(stampedLoc, w);
       } else {
         writeCachedLiveLocation(loc);
       }
@@ -299,16 +491,112 @@ export function LiveWeatherProvider({ children }: { children: React.ReactNode })
     []
   );
 
-  // Usa APENAS GPS/Localizador real do dispositivo (não usa IP porque em Moçambique as operadoras reportam sempre Maputo)
+  const handleResolvedCoords = useCallback(
+    async (
+      lat: number,
+      lon: number,
+      accuracy: number | undefined,
+      signal: AbortSignal,
+      showFeedback: boolean
+    ) => {
+      if (signal.aborted || manualOverrideRef.current) return;
+
+      // Evita chamadas redundantes se já tivermos feito lookup recente perto deste ponto com precisão igual ou melhor
+      const prevLookup = lastGeoLookupRef.current;
+      if (prevLookup) {
+        const movedKm = haversineKm(prevLookup.lat, prevLookup.lon, lat, lon);
+        const currentAcc = typeof accuracy === 'number' ? accuracy : 9999;
+        const improvedAccuracy = currentAcc < prevLookup.accuracy * 0.55;
+        if (movedKm < 0.35 && !improvedAccuracy && Date.now() - prevLookup.at < 90_000) {
+          return;
+        }
+      }
+
+      lastGeoLookupRef.current = {
+        lat,
+        lon,
+        accuracy: typeof accuracy === 'number' ? accuracy : 9999,
+        at: Date.now(),
+      };
+
+      const geo = await reverseGeocodeCoords(lat, lon, signal);
+      if (signal.aborted || manualOverrideRef.current) return;
+
+      const nextLoc: LiveLocationInfo = {
+        province: geo?.province || '',
+        district: geo?.district || '',
+        lat,
+        lon,
+        source: 'gps',
+        accuracy,
+        updatedAt: Date.now(),
+      };
+
+      setLiveLocation(nextLoc);
+      if (showFeedback) {
+        const accLabel =
+          typeof accuracy === 'number' && Number.isFinite(accuracy)
+            ? ` (precisão ±${Math.round(accuracy)} m)`
+            : '';
+        setLocationNotice(
+          `Localização detectada via GPS / Satélite${accLabel}: ${nextLoc.province || ''}${
+            nextLoc.province && nextLoc.district ? ' · ' : ''
+          }${nextLoc.district || ''}.`
+        );
+      }
+
+      await applyWeatherForCoords(nextLoc, signal);
+    },
+    [applyWeatherForCoords]
+  );
+
+  const stopGpsWatch = useCallback(() => {
+    if (
+      watchIdRef.current !== null &&
+      typeof navigator !== 'undefined' &&
+      navigator.geolocation
+    ) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+  }, []);
+
+  const startGpsWatch = useCallback(
+    (signal: AbortSignal) => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+      stopGpsWatch();
+      watchIdRef.current = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (signal.aborted || manualOverrideRef.current) return;
+          void handleResolvedCoords(
+            pos.coords.latitude,
+            pos.coords.longitude,
+            pos.coords.accuracy,
+            signal,
+            false
+          );
+        },
+        () => {
+          // Watch errors are silent; initial getCurrentPosition handles fallback
+        },
+        {
+          enableHighAccuracy: true,
+          timeout: 25000,
+          maximumAge: 30_000,
+        }
+      );
+    },
+    [handleResolvedCoords, stopGpsWatch]
+  );
+
+  // Localização real automática por GPS/Satélite (com fallback de precisão normal -> Perfil -> Rede/IP)
   const runLiveDetection = useCallback(
     async (options?: {
-      highAccuracy?: boolean;
       forceFresh?: boolean;
       showFeedback?: boolean;
       isStartup?: boolean;
     }) => {
       const {
-        highAccuracy = true,
         forceFresh = false,
         showFeedback = false,
         isStartup = false,
@@ -332,64 +620,82 @@ export function LiveWeatherProvider({ children }: { children: React.ReactNode })
       setDetectingLocation(true);
 
       if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        const fb = profileFallbackRef.current;
+        if (fb && !manualOverrideRef.current) {
+          const fbLoc: LiveLocationInfo = {
+            province: fb.province,
+            district: fb.district,
+            lat: fb.lat,
+            lon: fb.lon,
+            source: 'profile',
+          };
+          setLiveLocation(fbLoc);
+          await applyWeatherForCoords(fbLoc, signal);
+        } else if (!manualOverrideRef.current) {
+          const ipLoc = await fetchIpLocationFallback(signal);
+          if (ipLoc && !signal.aborted) {
+            setLiveLocation(ipLoc);
+            await applyWeatherForCoords(ipLoc, signal);
+          }
+        }
         if (!signal.aborted) {
           setDetectingLocation(false);
           if (showFeedback) {
             setLocationNotice(
-              'O seu navegador não suporta geolocalização GPS. Seleccione manualmente a sua província e distrito abaixo.'
+              'O navegador não suporta GPS directo. A usar localização por rede/perfil — pode escolher manualmente abaixo.'
             );
           }
         }
         return;
       }
 
-      const result = await new Promise<{
-        pos: GeolocationPosition | null;
-        denied: boolean;
-      }>((resolve) => {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => resolve({ pos, denied: false }),
-          (err) => resolve({ pos: null, denied: err.code === err.PERMISSION_DENIED }),
-          {
-            enableHighAccuracy: highAccuracy,
-            timeout: highAccuracy ? 12000 : 8000,
-            maximumAge: forceFresh ? 0 : 2 * 60 * 1000,
+      const requestPosition = (highAcc: boolean) =>
+        new Promise<{ pos: GeolocationPosition | null; denied: boolean; code: number }>(
+          (resolve) => {
+            navigator.geolocation.getCurrentPosition(
+              (pos) => resolve({ pos, denied: false, code: 0 }),
+              (err) =>
+                resolve({
+                  pos: null,
+                  denied: err.code === err.PERMISSION_DENIED,
+                  code: err.code,
+                }),
+              {
+                enableHighAccuracy: highAcc,
+                timeout: highAcc ? 18000 : 10000,
+                maximumAge: forceFresh ? 0 : 60_000,
+              }
+            );
           }
         );
-      });
+
+      // Passo 1: Tentar GPS/Satélite de alta precisão
+      let result = await requestPosition(true);
+
+      // Passo 2: Se expirou ou sinal satélite fraco em interiores, tentar triangulação Wi-Fi/Rede do dispositivo
+      if (!result.pos && !result.denied && !signal.aborted) {
+        result = await requestPosition(false);
+      }
 
       if (signal.aborted) return;
 
       if (result.pos && !manualOverrideRef.current) {
-        const lat = result.pos.coords.latitude;
-        const lon = result.pos.coords.longitude;
-        const geo = await reverseGeocodeCoords(lat, lon, signal);
-        if (signal.aborted) return;
-
-        if (geo && (geo.province || geo.district)) {
-          const nextLoc: LiveLocationInfo = {
-            province: geo.province || '',
-            district: geo.district || '',
-            lat,
-            lon,
-            source: 'gps',
-          };
-          setLiveLocation(nextLoc);
-          if (showFeedback) {
-            setLocationNotice(
-              `Localização exacta detectada via GPS: ${nextLoc.province || ''}${
-                nextLoc.province && nextLoc.district ? ' · ' : ''
-              }${nextLoc.district || ''}.`
-            );
-          }
-          await applyWeatherForCoords(nextLoc, signal);
+        await handleResolvedCoords(
+          result.pos.coords.latitude,
+          result.pos.coords.longitude,
+          result.pos.coords.accuracy,
+          signal,
+          showFeedback
+        );
+        // Manter escuta contínua para melhorar precisão de satélite caso ainda esteja em refino
+        startGpsWatch(signal);
+        if (!signal.aborted) {
           setDetectingLocation(false);
-          return;
         }
+        return;
       }
 
-      // Se não houve GPS disponível: nunca assumir Maputo por IP.
-      // Apenas usa a província/distrito registados no perfil do utilizador autenticado (se existir).
+      // Passo 3: Se GPS foi recusado ou bloqueado, usar perfil autenticado (com coordenadas exactas do distrito) OU Geo-IP para garantir temperatura em tempo real
       const fb = profileFallbackRef.current;
       if (fb && !manualOverrideRef.current) {
         const fbLoc: LiveLocationInfo = {
@@ -402,26 +708,35 @@ export function LiveWeatherProvider({ children }: { children: React.ReactNode })
         setLiveLocation((prev) =>
           prev.source === 'gps' || prev.source === 'manual' ? prev : fbLoc
         );
-        void applyWeatherForCoords(fbLoc, signal);
+        await applyWeatherForCoords(fbLoc, signal);
+      } else if (!manualOverrideRef.current) {
+        const ipLoc = await fetchIpLocationFallback(signal);
+        if (ipLoc && !signal.aborted) {
+          setLiveLocation((prev) =>
+            prev.source === 'gps' || prev.source === 'manual' ? prev : ipLoc
+          );
+          await applyWeatherForCoords(ipLoc, signal);
+        }
       }
 
-      if (showFeedback) {
+      if (showFeedback && !signal.aborted) {
         setLocationNotice(
           result.denied
-            ? 'Permissão de localização GPS recusada pelo navegador. Para mostrar a província e distrito exactos (sem assumir Maputo), permita o GPS no navegador ou escolha o seu distrito abaixo.'
-            : 'Não foi possível obter a localização GPS neste momento. Escolha a sua província e distrito abaixo para activar a temperatura real.'
+            ? 'Permissão de localização GPS recusada pelo navegador. Active a permissão de localização (GPS/Satélite) nas definições do navegador ou seleccione o distrito abaixo.'
+            : 'Sinal GPS/Satélite indisponível neste dispositivo neste momento. A apresentar temperatura pela localização de rede/perfil — pode seleccionar o distrito abaixo.'
         );
       }
 
-      setDetectingLocation(false);
+      if (!signal.aborted) {
+        setDetectingLocation(false);
+      }
     },
-    [applyWeatherForCoords]
+    [applyWeatherForCoords, handleResolvedCoords, startGpsWatch]
   );
 
-  // Activa imediatamente o localizador GPS ao abrir o sistema
+  // Activa imediatamente o localizador GPS/Satélite ao abrir o sistema + actualização periódica em tempo real
   useEffect(() => {
     void runLiveDetection({
-      highAccuracy: true,
       forceFresh: false,
       showFeedback: false,
       isStartup: true,
@@ -431,7 +746,6 @@ export function LiveWeatherProvider({ children }: { children: React.ReactNode })
     const handlePermChange = () => {
       if (permStatus?.state === 'granted' && !manualOverrideRef.current) {
         void runLiveDetection({
-          highAccuracy: true,
           forceFresh: true,
           showFeedback: false,
         });
@@ -449,39 +763,59 @@ export function LiveWeatherProvider({ children }: { children: React.ReactNode })
         });
     }
 
+    // Actualização contínua da temperatura em tempo real (a cada 5 minutos e ao regressar ao separador)
+    const weatherTimer = window.setInterval(() => {
+      const cur = liveLocationRef.current;
+      if (Number.isFinite(cur.lat) && Number.isFinite(cur.lon)) {
+        void applyWeatherForCoords(cur);
+      }
+    }, WEATHER_REFRESH_INTERVAL_MS);
+
+    const handleVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      const cur = liveLocationRef.current;
+      const age = cur.updatedAt ? Date.now() - cur.updatedAt : Infinity;
+      if (Number.isFinite(cur.lat) && Number.isFinite(cur.lon) && age > 3 * 60 * 1000) {
+        void applyWeatherForCoords(cur);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
       mountAbortRef.current?.abort();
+      stopGpsWatch();
+      window.clearInterval(weatherTimer);
+      document.removeEventListener('visibilitychange', handleVisibility);
       if (permStatus) {
         permStatus.removeEventListener('change', handlePermChange);
       }
     };
-  }, [runLiveDetection]);
+  }, [runLiveDetection, applyWeatherForCoords, stopGpsWatch]);
 
-  // Se o utilizador autenticado tiver província/distrito registados e não houver GPS nem escolha manual, usa o perfil real do utilizador (sem nunca assumir Maputo)
+  // Se o utilizador autenticado tiver província/distrito registados e ainda não houver GPS ou escolha manual, usa as coordenadas exactas do distrito registado
   const registerProfileFallback = useCallback(
     (province?: string, district?: string, universityName?: string) => {
       const cleanProv = cleanAdminPrefix(province || '', true);
       const cleanDist = cleanAdminPrefix(district || '', false);
       if (!cleanProv && !cleanDist) return;
 
-      const raw = [cleanDist, cleanProv, universityName].filter(Boolean).join(' ').toLowerCase();
-      const matched = PROVINCE_FALLBACK_COORDS.find((p) =>
-        p.keywords.some((kw) => raw.includes(kw))
-      );
-      if (!matched) return;
+      const resolved = resolveCoordsForProvinceDistrict(cleanProv, cleanDist, universityName);
+      if (!resolved) return;
 
       const nextFb = {
         province: cleanProv,
         district: cleanDist,
-        lat: matched.lat,
-        lon: matched.lon,
-        fallback: matched.fallback,
+        lat: resolved.lat,
+        lon: resolved.lon,
+        fallback: resolved.fallback,
       };
       profileFallbackRef.current = nextFb;
 
       setLiveLocation((prev) => {
         if (prev.source === 'gps' || prev.source === 'manual') return prev;
-        if (prev.province === nextFb.province && prev.district === nextFb.district) return prev;
+        if (prev.province === nextFb.province && prev.district === nextFb.district && Number.isFinite(prev.lat)) {
+          return prev;
+        }
         const fbLoc: LiveLocationInfo = {
           province: nextFb.province,
           district: nextFb.district,
@@ -499,23 +833,25 @@ export function LiveWeatherProvider({ children }: { children: React.ReactNode })
   const selectLocation = useCallback(
     (loc: LiveLocationInfo, selectedWeather?: WeatherInfo) => {
       manualOverrideRef.current = true;
-      setLiveLocation(loc);
+      stopGpsWatch();
+      const stamped: LiveLocationInfo = { ...loc, updatedAt: Date.now() };
+      setLiveLocation(stamped);
       setLocationNotice(null);
       if (selectedWeather) {
         setWeather(selectedWeather);
-        writeCachedLiveLocation(loc, selectedWeather);
+        writeCachedLiveLocation(stamped, selectedWeather);
       } else {
-        writeCachedLiveLocation(loc);
-        void applyWeatherForCoords(loc);
+        writeCachedLiveLocation(stamped);
+        void applyWeatherForCoords(stamped);
       }
     },
-    [applyWeatherForCoords]
+    [applyWeatherForCoords, stopGpsWatch]
   );
 
   const activateLocator = useCallback(
     (options?: { showFeedback?: boolean; forceFresh?: boolean }) => {
+      lastGeoLookupRef.current = null;
       void runLiveDetection({
-        highAccuracy: true,
         forceFresh: options?.forceFresh ?? true,
         showFeedback: options?.showFeedback ?? true,
         isStartup: false,
@@ -527,18 +863,26 @@ export function LiveWeatherProvider({ children }: { children: React.ReactNode })
   const locationDisplayLabel = useMemo(() => {
     const formatted = formatProvinceDistrictLabel(liveLocation.province, liveLocation.district);
     if (formatted) return formatted;
-    return detectingLocation ? 'A LOCALIZAR GPS...' : 'ESCOLHER LOCAL';
+    return detectingLocation ? 'A LOCALIZAR GPS / SATÉLITE...' : 'ESCOLHER LOCAL';
   }, [liveLocation.province, liveLocation.district, detectingLocation]);
 
   const locationTitle = useMemo(() => {
+    const accPart =
+      liveLocation.source === 'gps' &&
+      typeof liveLocation.accuracy === 'number' &&
+      Number.isFinite(liveLocation.accuracy)
+        ? ` (±${Math.round(liveLocation.accuracy)} m)`
+        : '';
     const srcText =
       liveLocation.source === 'gps'
-        ? 'Localização exacta em tempo real (GPS)'
+        ? `Localização exacta em tempo real via GPS / Satélite${accPart}`
         : liveLocation.source === 'manual'
           ? 'Localização seleccionada manualmente'
-          : liveLocation.province || liveLocation.district
-            ? 'Localização do perfil registado (GPS inactivo)'
-            : 'GPS inactivo — clique para activar o localizador ou escolher a sua província e distrito';
+          : liveLocation.source === 'ip'
+            ? 'Localização aproximada por rede — clique para activar GPS / Satélite'
+            : liveLocation.province || liveLocation.district
+              ? 'Localização do perfil registado — clique para activar GPS / Satélite'
+              : 'Clique para activar GPS / Satélite ou escolher província e distrito';
     const parts = [
       liveLocation.province ? `Província: ${liveLocation.province}` : '',
       liveLocation.district ? `Distrito: ${liveLocation.district}` : '',

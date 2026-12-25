@@ -584,6 +584,28 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidSystemCatalogConfig(data, configId) {
+      return data.keys().hasAll([
+          'configId', 'hiddenUniversityIds', 'hiddenFacultyIds',
+          'hiddenCourseIds', 'disabledCurriculumCourseKeys', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'configId', 'hiddenUniversityIds', 'hiddenFacultyIds',
+          'hiddenCourseIds', 'disabledCurriculumCourseKeys', 'updatedBy', 'updatedAt'
+        ]) &&
+        isValidId(data.configId) && data.configId == configId &&
+        data.hiddenUniversityIds is list && data.hiddenUniversityIds.size() <= 200 &&
+        (data.hiddenUniversityIds.size() == 0 || (data.hiddenUniversityIds[0] is string && data.hiddenUniversityIds[0].size() <= 128)) &&
+        data.hiddenFacultyIds is list && data.hiddenFacultyIds.size() <= 500 &&
+        (data.hiddenFacultyIds.size() == 0 || (data.hiddenFacultyIds[0] is string && data.hiddenFacultyIds[0].size() <= 128)) &&
+        data.hiddenCourseIds is list && data.hiddenCourseIds.size() <= 1000 &&
+        (data.hiddenCourseIds.size() == 0 || (data.hiddenCourseIds[0] is string && data.hiddenCourseIds[0].size() <= 128)) &&
+        data.disabledCurriculumCourseKeys is list && data.disabledCurriculumCourseKeys.size() <= 1000 &&
+        (data.disabledCurriculumCourseKeys.size() == 0 || (data.disabledCurriculumCourseKeys[0] is string && data.disabledCurriculumCourseKeys[0].size() <= 128)) &&
+        isValidId(data.updatedBy) && data.updatedBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Match Rules
     // -------------------------------------------------------------------------
@@ -852,7 +874,7 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /universities/{univId} {
       allow get: if isValidId(univId) && (isSignedIn() || resource.data.isActive == true);
-      allow list: if resource.data.isActive == true;
+      allow list: if resource.data.isActive == true || isSystemAdmin();
       allow create: if isValidId(univId) &&
         isVerified() &&
         isValidUniversity(incoming()) &&
@@ -865,30 +887,66 @@ service cloud.firestore {
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt is timestamp &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'acronym', 'logoUrl', 'updatedAt']);
-      allow delete: if isSystemAdmin();
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'acronym', 'logoUrl', 'updatedAt']) ||
+          (isSystemAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'acronym', 'logoUrl', 'provinceId', 'districtId', 'isActive', 'updatedAt'
+          ]))
+        );
+      allow delete: if isValidId(univId) && isSystemAdmin();
 
       match /faculties/{facultyId} {
         allow get: if isValidId(univId) && isValidId(facultyId) && (isSignedIn() || resource.data.isActive == true);
-        allow list: if isValidId(univId) && resource.data.isActive == true;
+        allow list: if isValidId(univId) && (resource.data.isActive == true || isSystemAdmin());
         allow create: if isValidId(univId) && isValidId(facultyId) &&
           isVerified() &&
           isValidFaculty(incoming(), univId) &&
           incoming().createdAt is timestamp &&
           exists(/databases/$(database)/documents/universities/$(univId));
-        allow update, delete: if isSystemAdmin();
+        allow update: if isValidId(univId) && isValidId(facultyId) &&
+          isSystemAdmin() &&
+          isValidFaculty(incoming(), univId) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'isActive']);
+        allow delete: if isValidId(univId) && isValidId(facultyId) && isSystemAdmin();
 
         match /courses/{courseId} {
           allow get: if isValidId(univId) && isValidId(facultyId) && isValidId(courseId) && (isSignedIn() || resource.data.isActive == true);
-          allow list: if isValidId(univId) && isValidId(facultyId) && resource.data.isActive == true;
+          allow list: if isValidId(univId) && isValidId(facultyId) && (resource.data.isActive == true || isSystemAdmin());
           allow create: if isValidId(univId) && isValidId(facultyId) && isValidId(courseId) &&
             isVerified() &&
             isValidCourse(incoming(), univId, facultyId) &&
             incoming().createdAt is timestamp &&
             exists(/databases/$(database)/documents/universities/$(univId)/faculties/$(facultyId));
-          allow update, delete: if isSystemAdmin();
+          allow update: if isValidId(univId) && isValidId(facultyId) && isValidId(courseId) &&
+            isSystemAdmin() &&
+            isValidCourse(incoming(), univId, facultyId) &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'academicDegree', 'durationYears', 'totalSemesters', 'regime', 'isActive'
+            ]);
+          allow delete: if isValidId(univId) && isValidId(facultyId) && isValidId(courseId) && isSystemAdmin();
         }
       }
+    }
+
+    match /systemCatalogConfig/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if false;
+      allow create: if isValidId(configId) &&
+        isSystemAdmin() &&
+        isValidSystemCatalogConfig(incoming(), configId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) &&
+        isSystemAdmin() &&
+        isValidSystemCatalogConfig(incoming(), configId) &&
+        incoming().configId == existing().configId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'hiddenUniversityIds', 'hiddenFacultyIds',
+          'hiddenCourseIds', 'disabledCurriculumCourseKeys', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isValidId(configId) && isSystemAdmin();
     }
 
     // -------------------------------------------------------------------------
@@ -992,7 +1050,7 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /curriculumPlans/{courseKey} {
       allow get: if isValidId(courseKey) && (isSignedIn() || resource.data.isActive == true);
-      allow list: if resource.data.isActive == true;
+      allow list: if resource.data.isActive == true || isSystemAdmin();
       allow create: if isValidId(courseKey) &&
         isSignedIn() &&
         isValidCurriculumPlan(incoming(), courseKey) &&
@@ -1002,9 +1060,14 @@ service cloud.firestore {
         (existing().createdBy == request.auth.uid || isSystemAdmin()) &&
         isValidCurriculumPlan(incoming(), courseKey) &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'courseName', 'universityAcronym', 'sourceFileName', 'courses', 'isActive', 'updatedAt'
-        ]);
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'courseName', 'universityAcronym', 'sourceFileName', 'courses', 'isActive', 'updatedAt'
+          ]) ||
+          (isSystemAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'courseName', 'universityAcronym', 'sourceFileName', 'courses', 'isActive', 'createdBy', 'updatedAt'
+          ]))
+        );
       allow delete: if isValidId(courseKey) &&
         isSignedIn() &&
         (existing().createdBy == request.auth.uid || isSystemAdmin());

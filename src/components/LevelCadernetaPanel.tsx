@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { BookOpen, CheckCircle2, FileEdit, FileUp, Printer, Search } from 'lucide-react';
 import { useAcademic } from '../context/AcademicContext';
+import { usePdfPrint } from '../context/PdfPrintContext';
 import { AppView, SubjectResult } from '../types/academic';
 import { getEnrolledSemesters, getLevelAndSemester } from '../utils/academicLevels';
 import { isBacklogSubjectAttempt, isTransversalSubject } from '../utils/academicEngine';
@@ -599,8 +600,14 @@ export function LevelCadernetaPanel({
       ? gradedRows.reduce((sum, r) => sum + (r.mediaFinal ?? 0), 0) / gradedRows.length
       : null;
 
+  const { openPdfFromElement } = usePdfPrint();
+  const printableRef = useRef<HTMLElement | null>(null);
+
   return (
-    <section className="bg-white border border-slate-200 rounded-xl overflow-hidden space-y-6">
+    <section
+      ref={printableRef}
+      className="bg-white border border-slate-200 rounded-xl overflow-hidden space-y-6 printable-document"
+    >
       {/* Cabeçalho de Impressão */}
       <DocumentHeader
         documentTitle="Caderneta de Exames e Avaliações — Percurso Académico"
@@ -626,7 +633,14 @@ export function LevelCadernetaPanel({
         <div className="flex flex-wrap items-center gap-2 no-print">
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() =>
+              openPdfFromElement(printableRef.current, {
+                title: 'Caderneta de Exames e Avaliações — Percurso Académico',
+                subtitle: `Estudante: ${profile.fullName} · Nº ${profile.studentNumber} · ${profile.courseName}`,
+                fileName: `caderneta_avaliacoes_${profile.studentNumber || 'sigpa'}.pdf`,
+                justifyText: true,
+              })
+            }
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />

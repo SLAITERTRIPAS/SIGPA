@@ -1,21 +1,27 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
   BookOpen,
   Building2,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  Database,
   Download,
   FileSpreadsheet,
   FileText,
   Globe,
   GraduationCap,
+  HelpCircle,
   KeyRound,
   Layers,
   Loader2,
   LogOut,
+  Maximize2,
+  Minus,
   Plus,
   Printer,
   RefreshCw,
@@ -25,8 +31,10 @@ import {
   Upload,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { AdminStudentSummary, useAcademic } from '../context/AcademicContext';
+import { usePdfPrint } from '../context/PdfPrintContext';
 import { SYSTEM_ADMIN_PROFILE } from '../data/defaultDirectorData';
 import { CURRICULUM_TEMPLATES } from '../data/institutionsCatalog';
 import { MOZAMBIQUE_IES_CANONICAL } from '../data/mozambiqueIesDirectory';
@@ -34,12 +42,17 @@ import { MOZAMBIQUE_PROVINCES_DISTRICTS } from '../data/mozambiqueProvinces';
 import { CourseDirectorProfile, CourseType, StudyRegime } from '../types/academic';
 import { compressImageToLogoDataUrl } from '../utils/fileStorage';
 import { StoredCoursePlanItem } from '../utils/localStudentWorkspace';
-import { listRegisteredStudents } from '../utils/studentAuth';
 import { InstitutionLogo } from './InstitutionLogo';
 import { MozambiqueIesDirectoryPanel } from './MozambiqueIesDirectoryPanel';
 import { PageBackButton } from './PageBackButton';
 import { PWAInstallButton } from './PWAInstallButton';
 import { LiveWeatherPill } from './LiveWeatherPill';
+import {
+  AdminPersonalDataModal,
+  ExtendedAdminProfile,
+  loadStoredAdminProfile,
+} from './AdminPersonalDataModal';
+import { AboutAndSupportModal } from './AboutAndSupportModal';
 
 type AdminTab =
   | 'admin_reports'
@@ -53,8 +66,11 @@ export function AdminWorkspaceShell() {
   const {
     universities,
     createUniversity,
+    deleteUniversity,
     createFaculty,
+    deleteFaculty,
     createCourse,
+    deleteCourse,
     registeredDirectors,
     registerDirectorByAdmin,
     deleteDirectorByAdmin,
@@ -63,6 +79,8 @@ export function AdminWorkspaceShell() {
     subjectAssignments,
     customCoursePlans,
     saveCourseCurriculumPlan,
+    deleteCourseCurriculumPlan,
+    isCurriculumPlanDisabled,
     getCourseCurriculumPlan,
     logoutAdmin,
     dbConnected,
@@ -72,11 +90,18 @@ export function AdminWorkspaceShell() {
     syncAllDataToFirestore,
     listAllStudentsForAdmin,
     deleteSelectedStudents,
+    clearAllTestDataFromSystem,
   } = useAcademic();
+
+  const { openPdfFromElement } = usePdfPrint();
+  const adminReportPrintRef = useRef<HTMLDivElement | null>(null);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('admin_reports');
   const [tabHistory, setTabHistory] = useState<AdminTab[]>(['admin_reports']);
   const [isSidebarMinimized, setIsSidebarMinimized] = useState(false);
+  const [adminProfile, setAdminProfile] = useState<ExtendedAdminProfile>(() => loadStoredAdminProfile());
+  const [isEditPersonalDataOpen, setIsEditPersonalDataOpen] = useState(false);
+  const [isAboutSupportOpen, setIsAboutSupportOpen] = useState(false);
 
   // Global feedback banners
   const [notice, setNotice] = useState<string | null>(null);
@@ -95,6 +120,69 @@ export function AdminWorkspaceShell() {
   const [studentActionError, setStudentActionError] = useState<string | null>(null);
   const [isDeletingStudents, setIsDeletingStudents] = useState(false);
   const [studentsRefreshNonce, setStudentsRefreshNonce] = useState(0);
+  const [showResetAllModal, setShowResetAllModal] = useState(false);
+  const [isResettingAllData, setIsResettingAllData] = useState(false);
+  const [resetAllModalError, setResetAllModalError] = useState<string | null>(null);
+
+  // Interactive KPI cards state (admin_reports)
+  type AdminKpiDetailKey = 'institutions' | 'courses' | 'curricula' | 'people';
+  const [activeKpiDetail, setActiveKpiDetail] = useState<AdminKpiDetailKey | null>(null);
+  const [kpiSearchQuery, setKpiSearchQuery] = useState('');
+  const [kpiCourseRegimeFilter, setKpiCourseRegimeFilter] = useState<'Todos' | StudyRegime>('Todos');
+
+  const handleToggleKpiDetail = (key: AdminKpiDetailKey) => {
+    setKpiSearchQuery('');
+    setActiveKpiDetail((prev) => (prev === key ? null : key));
+  };
+
+  // Catalog & Curriculum Plan delete confirmation state
+  type PendingCatalogDelete =
+    | {
+        kind: 'university';
+        universityId: string;
+        name: string;
+        acronym: string;
+        facultiesCount: number;
+        coursesCount: number;
+      }
+    | {
+        kind: 'faculty';
+        universityId: string;
+        universityAcronym: string;
+        facultyId: string;
+        name: string;
+        coursesCount: number;
+      }
+    | {
+        kind: 'course';
+        universityId: string;
+        universityAcronym: string;
+        facultyId: string;
+        facultyName: string;
+        courseId: string;
+        name: string;
+      }
+    | {
+        kind: 'curriculum';
+        courseKey: string;
+        courseName: string;
+        universityAcronym?: string;
+        subjectsCount: number;
+      };
+
+  const [pendingCatalogDelete, setPendingCatalogDelete] = useState<PendingCatalogDelete | null>(null);
+  const [isDeletingCatalogItem, setIsDeletingCatalogItem] = useState(false);
+  const [catalogDeleteError, setCatalogDeleteError] = useState<string | null>(null);
+  const [expandedUnivIds, setExpandedUnivIds] = useState<Set<string>>(() => new Set());
+
+  const toggleExpandUniv = (univId: string) => {
+    setExpandedUnivIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(univId)) next.delete(univId);
+      else next.add(univId);
+      return next;
+    });
+  };
 
   const isCloudStudentTarget = (t: AdminStudentSummary) =>
     t.source === 'cloud' || t.source === 'both' || Boolean(t.cloudUid);
@@ -209,6 +297,75 @@ export function AdminWorkspaceShell() {
     }
   };
 
+  const handleConfirmResetAllSystemData = async () => {
+    setResetAllModalError(null);
+    clearBanners();
+    setIsResettingAllData(true);
+    try {
+      const res = await clearAllTestDataFromSystem();
+      setStudentsList([]);
+      setSelectedStudentKeys(new Set());
+      setPendingDeleteTargets(null);
+      setStudentsRefreshNonce((prev) => prev + 1);
+      setShowResetAllModal(false);
+      const msg = res.firestoreConnected
+        ? `Sistema completamente limpo: ${res.firestoreDeleted} registo(s) removido(s) da base de dados na nuvem e ${res.localCleared} registo(s) local(is) limpo(s). A Conta do Administrador e a Memória Descritiva foram mantidas.`
+        : `Dados de teste locais limpos (${res.localCleared} registo(s)). A Conta do Administrador e a Memória Descritiva foram mantidas.`;
+      setNotice(msg);
+      setStudentActionNotice(msg);
+    } catch (err) {
+      const errMsg = (err as Error)?.message || 'Falha ao limpar todos os dados de teste do sistema.';
+      setResetAllModalError(errMsg);
+      setError(errMsg);
+    } finally {
+      setIsResettingAllData(false);
+    }
+  };
+
+  const handleConfirmCatalogDelete = async () => {
+    if (!pendingCatalogDelete) return;
+    setCatalogDeleteError(null);
+    clearBanners();
+    setIsDeletingCatalogItem(true);
+    try {
+      if (pendingCatalogDelete.kind === 'university') {
+        await deleteUniversity(pendingCatalogDelete.universityId);
+        setNotice(
+          `Instituição "${pendingCatalogDelete.acronym} — ${pendingCatalogDelete.name}" excluída com sucesso${isSystemOwnerConnected ? ' da base de dados e do catálogo local' : ' localmente'}.`
+        );
+      } else if (pendingCatalogDelete.kind === 'faculty') {
+        await deleteFaculty(pendingCatalogDelete.universityId, pendingCatalogDelete.facultyId);
+        setNotice(
+          `Faculdade "${pendingCatalogDelete.name}" (${pendingCatalogDelete.universityAcronym}) excluída com sucesso.`
+        );
+      } else if (pendingCatalogDelete.kind === 'course') {
+        await deleteCourse(
+          pendingCatalogDelete.universityId,
+          pendingCatalogDelete.facultyId,
+          pendingCatalogDelete.courseId
+        );
+        setNotice(
+          `Curso "${pendingCatalogDelete.name}" (${pendingCatalogDelete.universityAcronym}) excluído com sucesso.`
+        );
+      } else if (pendingCatalogDelete.kind === 'curriculum') {
+        await deleteCourseCurriculumPlan(
+          pendingCatalogDelete.courseKey,
+          pendingCatalogDelete.courseName
+        );
+        setNotice(
+          `Plano curricular do curso "${pendingCatalogDelete.courseName}" excluído com sucesso.`
+        );
+      }
+      setPendingCatalogDelete(null);
+    } catch (err) {
+      const msg = (err as Error)?.message || 'Falha ao excluir o registo seleccionado.';
+      setCatalogDeleteError(msg);
+      setError(msg);
+    } finally {
+      setIsDeletingCatalogItem(false);
+    }
+  };
+
   const ADMIN_TAB_LABELS: Record<AdminTab, string> = {
     admin_reports: 'Relatório Geral do Sistema',
     admin_directors: 'Diretores de Curso',
@@ -274,11 +431,6 @@ export function AdminWorkspaceShell() {
       ),
     [universities]
   );
-
-  const registeredStudents = useMemo(() => {
-    void studentsRefreshNonce;
-    return listRegisteredStudents();
-  }, [studentsRefreshNonce]);
 
   const regimeBreakdown = useMemo(() => {
     const counts = { Laboral: 0, 'Pós-laboral': 0, EAD: 0 };
@@ -680,6 +832,9 @@ export function AdminWorkspaceShell() {
   const effectiveCourseSubjects = useMemo<StoredCoursePlanItem[]>(() => {
     if (activeCoursePlan) return activeCoursePlan.courses;
     if (!planTargetCourse) return [];
+    if (isCurriculumPlanDisabled(planTargetCourse.id, planTargetCourse.name)) {
+      return [];
+    }
     const norm = planTargetCourse.name.toLowerCase();
     if (norm.includes('informática aplicada') || norm.includes('informatica aplicada')) {
       return CURRICULUM_TEMPLATES.informatica_aplicada.courses;
@@ -696,7 +851,7 @@ export function AdminWorkspaceShell() {
       return CURRICULUM_TEMPLATES.gestao.courses;
     }
     return [];
-  }, [activeCoursePlan, planTargetCourse]);
+  }, [activeCoursePlan, planTargetCourse, isCurriculumPlanDisabled]);
 
   const [subjCode, setSubjCode] = useState('');
   const [subjName, setSubjName] = useState('');
@@ -962,7 +1117,7 @@ export function AdminWorkspaceShell() {
         `Diretor;${d.nuit || '—'};${d.fullName};${d.courseName};${d.email}`
       );
     });
-    registeredStudents.forEach((s) => {
+    studentsList.forEach((s) => {
       lines.push(
         `Estudante;${s.studentNumber};${s.fullName};${s.courseName} (${s.universityAcronym});${s.email}`
       );
@@ -1029,87 +1184,176 @@ export function AdminWorkspaceShell() {
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col font-sans">
       {/* Cabeçalho Oficial do Administrador do Sistema */}
-      <header className="sticky top-0 z-40 bg-slate-900 text-white border-b border-amber-500/40 px-4 lg:px-8 py-3 shadow-md print:hidden">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
+      <header className="sticky top-0 z-40 bg-[#040b1d] text-white border-b border-slate-800/80 pl-1.5 pr-3 lg:pl-2 lg:pr-4 py-2 shadow-md print:hidden">
+        <div className="w-full flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
             <InstitutionLogo
-              logoUrl="/assets/aistudio/image_c8e2a82d.png"
+              logoUrl="/assets/aistudio/SIGPA_517fff9d.png"
               size="md"
               shape="rounded"
               className="border-amber-400 bg-white shrink-0 shadow-xs"
             />
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold uppercase tracking-wider">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  Administrador do Sistema
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-extrabold tracking-wide text-white whitespace-nowrap">
+                  SIGPA
                 </span>
-                <span className="text-[11px] font-mono text-amber-200 font-semibold hidden sm:inline">
-                  NUIT: {SYSTEM_ADMIN_PROFILE.nuit}
+                <span className="hidden xl:inline text-[11px] font-medium text-blue-200/90 whitespace-nowrap">
+                  · Sistema de Gestão do Percurso Académico
                 </span>
               </div>
-              <h1 className="text-base font-bold text-white truncate leading-tight mt-0.5">
-                SIGPA · Consola de Administração Institucional
+              <h1 className="text-xs sm:text-sm font-bold text-white truncate leading-tight mt-0.5 max-w-[210px] xl:max-w-[280px]">
+                Consola de Administração Institucional
               </h1>
-              <p className="text-[11px] text-slate-300 truncate hidden md:block">
-                Gestão de Instituições, Cursos, Planos Curriculares, Diretores e Relatórios do Sistema
+              <p className="text-[10px] text-slate-300 truncate hidden lg:block max-w-[240px] xl:max-w-[300px]">
+                Instituições, Cursos, Planos Curriculares, Diretores e Relatórios
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <LiveWeatherPill compact className="hidden md:inline-flex" />
+          {/* Centro: Retângulo Oficial de Hora, Data e Clima */}
+          <div className="hidden md:flex items-center justify-center shrink-0">
+            <LiveWeatherPill compact />
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="header" className="hidden xl:inline-flex" />
+
+            {/* Cápsula do Administrador — Ao clicar abre todos os dados pessoais e foto para editar */}
             <button
               type="button"
-              disabled={dbSyncing}
-              onClick={async () => {
-                clearBanners();
-                try {
-                  if (!dbConnected) {
-                    await signInWithGoogle();
+              onClick={() => setIsEditPersonalDataOpen(true)}
+              title="Clique para abrir e editar todos os dados pessoais e fotografia do Administrador"
+              aria-label="Editar dados pessoais e fotografia do Administrador"
+              className="hidden sm:flex items-center gap-2.5 rounded-full bg-[#091630] hover:bg-[#0e1f42] border border-slate-700/80 hover:border-amber-400/80 pl-1.5 pr-3 py-1 transition-all cursor-pointer group"
+            >
+              <div className="relative w-8 h-8 rounded-full bg-[#11254d] border border-blue-400/60 group-hover:border-amber-400 text-white flex items-center justify-center shrink-0 overflow-hidden">
+                {adminProfile.avatarUrl ? (
+                  <img
+                    src={adminProfile.avatarUrl}
+                    alt={adminProfile.fullName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="text-[11px] font-extrabold tracking-tight">AD</span>
+                )}
+                <span
+                  className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-[#091630]"
+                  aria-hidden="true"
+                />
+              </div>
+              <div className="min-w-0 text-left leading-tight">
+                <p className="text-[11px] font-extrabold uppercase tracking-wide text-white group-hover:text-amber-300 transition-colors truncate max-w-[130px] xl:max-w-[165px]">
+                  {adminProfile.fullName}
+                </p>
+                <p className="text-[9.5px] font-bold uppercase tracking-wider text-emerald-400 whitespace-nowrap">
+                  ADMIN · NUIT {adminProfile.nuit}
+                </p>
+              </div>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-amber-400 shrink-0" />
+            </button>
+
+            {/* Barra Unificada de Acções */}
+            <div className="flex items-center gap-1 rounded-xl border border-slate-700/75 bg-[#081329] p-1">
+              <button
+                type="button"
+                disabled={dbSyncing}
+                onClick={async () => {
+                  clearBanners();
+                  try {
+                    if (!dbConnected) {
+                      await signInWithGoogle();
+                    }
+                    const res = await syncAllDataToFirestore();
+                    setNotice(
+                      `Base de dados sincronizada com sucesso (${res.syncedCount} registos gravados directamente na nuvem).`
+                    );
+                  } catch (err) {
+                    setError(
+                      err instanceof Error
+                        ? err.message
+                        : 'Não foi possível ligar ou sincronizar com a base de dados.'
+                    );
                   }
-                  const res = await syncAllDataToFirestore();
-                  setNotice(
-                    `Base de dados sincronizada com sucesso (${res.syncedCount} registos gravados directamente na nuvem).`
-                  );
-                } catch (err) {
-                  setError(
-                    err instanceof Error
-                      ? err.message
-                      : 'Não foi possível ligar ou sincronizar com a base de dados.'
-                  );
+                }}
+                title={
+                  dbSyncing
+                    ? 'A sincronizar...'
+                    : dbConnected
+                      ? 'Sincronizar Base de Dados'
+                      : 'Ligar e Sincronizar Base de Dados'
                 }
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
-                dbConnected
-                  ? 'bg-emerald-600/90 hover:bg-emerald-700 text-white'
-                  : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-              }`}
-            >
-              <Globe className="w-3.5 h-3.5" />
-              <span>
-                {dbSyncing
-                  ? 'A sincronizar...'
-                  : dbConnected
-                    ? 'Sincronizar DB'
-                    : 'Ligar Base de Dados'}
-              </span>
-            </button>
-            <PWAInstallButton variant="header" className="hidden sm:inline-flex" />
-            <div className="hidden lg:flex flex-col text-right">
-              <span className="text-xs font-bold text-slate-100">{SYSTEM_ADMIN_PROFILE.fullName}</span>
-              <span className="text-[11px] font-mono text-amber-300/90">
-                {SYSTEM_ADMIN_PROFILE.email}
-              </span>
+                aria-label="Sincronizar Base de Dados"
+                className="w-8 h-8 rounded-lg border border-blue-500/55 bg-blue-950/40 text-blue-400 hover:bg-blue-900/50 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-4 h-4 ${dbSyncing ? 'animate-spin text-amber-300' : ''}`} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleNavigateTab('admin_ies_directory')}
+                title="Base de Dados e Directório IES"
+                aria-label="Base de Dados e Directório IES"
+                className="w-8 h-8 rounded-lg border border-sky-500/50 bg-sky-950/40 text-sky-300 hover:bg-sky-900/50 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Database className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsSidebarMinimized((prev) => !prev)}
+                title={isSidebarMinimized ? 'Expandir menu lateral' : 'Minimizar menu lateral'}
+                aria-label="Minimizar menu lateral"
+                className="hidden sm:flex w-8 h-8 rounded-lg border border-amber-500/55 bg-amber-950/35 text-amber-400 hover:bg-amber-900/50 items-center justify-center transition-colors cursor-pointer"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+                      await document.documentElement.requestFullscreen();
+                      return;
+                    }
+                    if (document.fullscreenElement && document.exitFullscreen) {
+                      await document.exitFullscreen();
+                      return;
+                    }
+                  } catch {
+                    // Fallback
+                  }
+                  setIsSidebarMinimized((prev) => !prev);
+                }}
+                title="Expandir ecrã de trabalho"
+                aria-label="Expandir ecrã de trabalho"
+                className="hidden sm:flex w-8 h-8 rounded-lg border border-emerald-500/55 bg-emerald-950/35 text-emerald-400 hover:bg-emerald-900/50 items-center justify-center transition-colors cursor-pointer"
+              >
+                <Maximize2 className="w-4 h-4" />
+              </button>
+
+              {/* Sobre o Sistema e Suporte Técnico */}
+              <button
+                type="button"
+                onClick={() => setIsAboutSupportOpen(true)}
+                title="Sobre o Sistema e Suporte Técnico"
+                aria-label="Sobre o Sistema e Suporte Técnico"
+                className="w-8 h-8 rounded-lg border border-purple-500/55 bg-purple-950/35 text-purple-300 hover:bg-purple-900/50 hover:text-purple-100 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <HelpCircle className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={logoutAdmin}
+                title="Terminar Sessão"
+                aria-label="Terminar Sessão"
+                className="w-8 h-8 rounded-lg border border-red-500/60 bg-red-950/35 text-red-400 hover:bg-red-900/60 hover:text-red-200 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={logoutAdmin}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-lg transition-colors cursor-pointer shadow-xs"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Terminar Sessão</span>
-            </button>
           </div>
         </div>
       </header>
@@ -1211,7 +1455,7 @@ export function AdminWorkspaceShell() {
 
           {/* 1. RELATÓRIOS DO SISTEMA */}
           {activeTab === 'admin_reports' && (
-            <div className="space-y-6">
+            <div ref={adminReportPrintRef} className="space-y-6 printable-document">
               <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">
@@ -1221,7 +1465,20 @@ export function AdminWorkspaceShell() {
                     Consolidação de instituições registadas, cursos, planos curriculares, diretores e utilizadores.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 print:hidden">
+                <div className="flex flex-wrap items-center gap-2 print:hidden no-print">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearBanners();
+                      setResetAllModalError(null);
+                      setShowResetAllModal(true);
+                    }}
+                    disabled={isResettingAllData}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-red-600 hover:bg-red-700 rounded-xl cursor-pointer shadow-xs disabled:opacity-60"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>Limpar Todos os Dados de Teste</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleExportSystemReportCsv}
@@ -1232,7 +1489,13 @@ export function AdminWorkspaceShell() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => window.print()}
+                    onClick={() =>
+                      openPdfFromElement(adminReportPrintRef.current, {
+                        title: 'Relatório Geral do Sistema · SIGPA',
+                        subtitle: `Consolidação Institucional (${universities.length} IES · ${allCourses.length} cursos · ${registeredDirectors.length} diretores · ${studentsList.length} estudantes)`,
+                        fileName: `relatorio_geral_sigpa_${new Date().toISOString().slice(0, 10)}.pdf`,
+                      })
+                    }
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#0b4b75] hover:bg-[#083858] rounded-xl cursor-pointer shadow-xs"
                   >
                     <Printer className="w-4 h-4" />
@@ -1241,9 +1504,58 @@ export function AdminWorkspaceShell() {
                 </div>
               </div>
 
-              {/* KPIs Reais do Sistema */}
+              {/* Estado de Prontidão para Dados Reais */}
+              {(() => {
+                const customUnivCount = universities.filter((u) => u.isCustom).length;
+                const customPlansCount = Object.keys(customCoursePlans).length;
+                const totalOperationalRecords =
+                  studentsList.length +
+                  registeredDirectors.length +
+                  lecturers.length +
+                  subjectAssignments.length +
+                  customPlansCount +
+                  customUnivCount;
+
+                if (totalOperationalRecords === 0) {
+                  return (
+                    <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 text-xs text-emerald-950">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          <strong>Sistema Limpo e Pronto para Dados Reais:</strong> nenhum registo de teste ou conta operacional activa neste momento (Memória Descritiva e acesso do Administrador preservados).
+                        </span>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[11px] font-bold">
+                        {isSystemOwnerConnected ? 'BD Nuvem + Local Limpos' : 'Ambiente Local Limpo'}
+                      </span>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 print:hidden no-print">
+                    <div className="flex items-center gap-2.5 text-xs text-amber-950">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>
+                        Existem <strong>{totalOperationalRecords}</strong> registo(s) operacional(is) carregado(s) ({studentsList.length} estudantes, {registeredDirectors.length} diretores, {lecturers.length} docentes, {customPlansCount} planos personalizados, {customUnivCount} IES personalizadas). Se ainda forem dados de teste, utilize <strong>Limpar Todos os Dados de Teste</strong> acima.
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* KPIs Reais do Sistema (Interactivos) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => handleToggleKpiDetail('institutions')}
+                  aria-expanded={activeKpiDetail === 'institutions'}
+                  className={`text-left rounded-2xl p-4 shadow-xs border transition-all cursor-pointer ${
+                    activeKpiDetail === 'institutions'
+                      ? 'bg-blue-50/70 border-[#0b4b75] ring-2 ring-[#0b4b75]/25'
+                      : 'bg-white border-slate-200 hover:border-[#0b4b75]/60 hover:bg-slate-50/80'
+                  }`}
+                >
                   <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                     <span>Instituições (IES)</span>
                     <Building2 className="w-4 h-4 text-[#0b4b75]" />
@@ -1252,9 +1564,26 @@ export function AdminWorkspaceShell() {
                   <p className="text-[11px] text-slate-500 mt-1">
                     {allFaculties.length} faculdades · {MOZAMBIQUE_IES_CANONICAL.length} IES no directório nacional
                   </p>
-                </div>
+                  <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-semibold text-[#0b4b75] print:hidden">
+                    <span>{activeKpiDetail === 'institutions' ? 'Ocultar lista' : 'Ver lista de IES'}</span>
+                    {activeKpiDetail === 'institutions' ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </div>
+                </button>
 
-                <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => handleToggleKpiDetail('courses')}
+                  aria-expanded={activeKpiDetail === 'courses'}
+                  className={`text-left rounded-2xl p-4 shadow-xs border transition-all cursor-pointer ${
+                    activeKpiDetail === 'courses'
+                      ? 'bg-emerald-50/70 border-emerald-700 ring-2 ring-emerald-700/20'
+                      : 'bg-white border-slate-200 hover:border-emerald-600/60 hover:bg-slate-50/80'
+                  }`}
+                >
                   <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                     <span>Cursos & Regimes</span>
                     <GraduationCap className="w-4 h-4 text-emerald-700" />
@@ -1263,9 +1592,26 @@ export function AdminWorkspaceShell() {
                   <p className="text-[11px] text-slate-500 mt-1">
                     Laboral: {regimeBreakdown.Laboral} · Pós: {regimeBreakdown['Pós-laboral']} · EAD: {regimeBreakdown.EAD}
                   </p>
-                </div>
+                  <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-semibold text-emerald-700 print:hidden">
+                    <span>{activeKpiDetail === 'courses' ? 'Ocultar lista' : 'Ver lista de cursos'}</span>
+                    {activeKpiDetail === 'courses' ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </div>
+                </button>
 
-                <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => handleToggleKpiDetail('curricula')}
+                  aria-expanded={activeKpiDetail === 'curricula'}
+                  className={`text-left rounded-2xl p-4 shadow-xs border transition-all cursor-pointer ${
+                    activeKpiDetail === 'curricula'
+                      ? 'bg-indigo-50/70 border-indigo-700 ring-2 ring-indigo-700/20'
+                      : 'bg-white border-slate-200 hover:border-indigo-600/60 hover:bg-slate-50/80'
+                  }`}
+                >
                   <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                     <span>Planos Curriculares</span>
                     <BookOpen className="w-4 h-4 text-indigo-700" />
@@ -1276,21 +1622,658 @@ export function AdminWorkspaceShell() {
                   <p className="text-[11px] text-slate-500 mt-1">
                     {Object.keys(customCoursePlans).length} personalizados pelo Admin + {Object.keys(CURRICULUM_TEMPLATES).length} base
                   </p>
-                </div>
+                  <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-semibold text-indigo-700 print:hidden">
+                    <span>{activeKpiDetail === 'curricula' ? 'Ocultar lista' : 'Ver lista de planos'}</span>
+                    {activeKpiDetail === 'curricula' ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </div>
+                </button>
 
-                <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => handleToggleKpiDetail('people')}
+                  aria-expanded={activeKpiDetail === 'people'}
+                  className={`text-left rounded-2xl p-4 shadow-xs border transition-all cursor-pointer ${
+                    activeKpiDetail === 'people'
+                      ? 'bg-amber-50/70 border-amber-600 ring-2 ring-amber-600/20'
+                      : 'bg-white border-slate-200 hover:border-amber-500/60 hover:bg-slate-50/80'
+                  }`}
+                >
                   <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
                     <span>Diretores & Estudantes</span>
                     <Users className="w-4 h-4 text-amber-600" />
                   </div>
                   <p className="text-2xl font-extrabold text-slate-900 mt-2">
-                    {registeredDirectors.length} / {registeredStudents.length}
+                    {registeredDirectors.length} / {studentsList.length}
                   </p>
                   <p className="text-[11px] text-slate-500 mt-1">
                     {lecturers.length} docentes · {subjectAssignments.length} cadeiras atribuídas
                   </p>
-                </div>
+                  <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] font-semibold text-amber-700 print:hidden">
+                    <span>{activeKpiDetail === 'people' ? 'Ocultar lista' : 'Ver diretores e estudantes'}</span>
+                    {activeKpiDetail === 'people' ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </div>
+                </button>
               </div>
+
+              {/* Painel Interactivo de Detalhes do Rectângulo Seleccionado */}
+              {activeKpiDetail && (
+                <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        {activeKpiDetail === 'institutions' &&
+                          `Lista de Instituições de Ensino Superior (${universities.length})`}
+                        {activeKpiDetail === 'courses' &&
+                          `Lista de Cursos & Regimes (${allCourses.length})`}
+                        {activeKpiDetail === 'curricula' &&
+                          `Planos Curriculares do Sistema (${Object.keys(customCoursePlans).length} personalizados + ${Object.keys(CURRICULUM_TEMPLATES).length} modelos base)`}
+                        {activeKpiDetail === 'people' &&
+                          `Diretores (${registeredDirectors.length}), Estudantes (${studentsList.length}) e Docentes (${lecturers.length})`}
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        {activeKpiDetail === 'institutions' &&
+                          'Consulte todas as instituições activas no catálogo, navegue para os respectivos cursos ou exclua instituições.'}
+                        {activeKpiDetail === 'courses' &&
+                          'Filtre por regime de frequência, abra o plano curricular de cada curso ou exclua cursos.'}
+                        {activeKpiDetail === 'curricula' &&
+                          'Visualize todos os planos carregados pelo Administrador e os modelos curriculares base disponíveis.'}
+                        {activeKpiDetail === 'people' &&
+                          'Consulte rapidamente os diretores de curso e estudantes registados na plataforma.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 print:hidden">
+                      <div className="relative w-56">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={kpiSearchQuery}
+                          onChange={(e) => setKpiSearchQuery(e.target.value)}
+                          placeholder="Filtrar lista..."
+                          className="w-full pl-8 pr-2.5 py-1.5 text-xs border border-slate-200 rounded-lg"
+                        />
+                      </div>
+                      {activeKpiDetail === 'institutions' && (
+                        <button
+                          type="button"
+                          onClick={() => handleNavigateTab('admin_institutions')}
+                          className="px-3 py-1.5 text-xs font-semibold text-[#0b4b75] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                        >
+                          Gerir Instituições →
+                        </button>
+                      )}
+                      {activeKpiDetail === 'courses' && (
+                        <button
+                          type="button"
+                          onClick={() => handleNavigateTab('admin_courses')}
+                          className="px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg cursor-pointer"
+                        >
+                          Gerir Cursos →
+                        </button>
+                      )}
+                      {activeKpiDetail === 'curricula' && (
+                        <button
+                          type="button"
+                          onClick={() => handleNavigateTab('admin_curriculum')}
+                          className="px-3 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 rounded-lg cursor-pointer"
+                        >
+                          Gerir Planos →
+                        </button>
+                      )}
+                      {activeKpiDetail === 'people' && (
+                        <button
+                          type="button"
+                          onClick={() => handleNavigateTab('admin_directors')}
+                          className="px-3 py-1.5 text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 rounded-lg cursor-pointer"
+                        >
+                          Gerir Diretores →
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveKpiDetail(null)}
+                        className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+                        title="Fechar lista"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Detalhe 1: Instituições (IES) */}
+                  {activeKpiDetail === 'institutions' && (() => {
+                    const q = kpiSearchQuery.trim().toLowerCase();
+                    const list = universities.filter(
+                      (u) =>
+                        !q ||
+                        u.name.toLowerCase().includes(q) ||
+                        u.acronym.toLowerCase().includes(q)
+                    );
+                    return list.length === 0 ? (
+                      <p className="text-xs text-slate-500 py-4 text-center">
+                        Nenhuma instituição encontrada para o filtro indicado.
+                      </p>
+                    ) : (
+                      <div className="border border-slate-200 rounded-xl overflow-hidden overflow-x-auto max-h-[480px] overflow-y-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                            <tr>
+                              <th className="py-2 px-3">Sigla</th>
+                              <th className="py-2 px-3">Instituição</th>
+                              <th className="py-2 px-3">Faculdades</th>
+                              <th className="py-2 px-3">Cursos</th>
+                              <th className="py-2 px-3 text-right">Acções</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {list.map((u) => {
+                              const cCount = u.faculties.reduce((acc, f) => acc + f.courses.length, 0);
+                              const isExpanded = expandedUnivIds.has(u.id);
+                              return (
+                                <React.Fragment key={u.id}>
+                                  <tr className="hover:bg-slate-50">
+                                    <td className="py-2 px-3 font-mono font-bold text-[#0b4b75] whitespace-nowrap">
+                                      {u.acronym}
+                                    </td>
+                                    <td className="py-2 px-3">
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleExpandUniv(u.id)}
+                                        aria-expanded={isExpanded}
+                                        title="Clique para ver a lista de faculdades e cursos"
+                                        className="inline-flex items-center gap-1.5 text-left font-semibold text-blue-950 hover:text-[#0b4b75] hover:underline cursor-pointer"
+                                      >
+                                        <span>{u.name}</span>
+                                        {isExpanded ? (
+                                          <ChevronUp className="w-3.5 h-3.5 text-[#0b4b75] shrink-0" />
+                                        ) : (
+                                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                        )}
+                                      </button>
+                                    </td>
+                                    <td className="py-2 px-3 text-slate-700">{u.faculties.length}</td>
+                                    <td className="py-2 px-3 text-slate-700">{cCount}</td>
+                                    <td className="py-2 px-3 text-right whitespace-nowrap space-x-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setCourseTargetUnivId(u.id);
+                                          setCourseTargetFacId(u.faculties[0]?.id || '');
+                                          handleNavigateTab('admin_courses');
+                                        }}
+                                        className="px-2 py-1 text-[11px] font-semibold text-[#0b4b75] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                                      >
+                                        Ver Cursos
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setCatalogDeleteError(null);
+                                          setPendingCatalogDelete({
+                                            kind: 'university',
+                                            universityId: u.id,
+                                            name: u.name,
+                                            acronym: u.acronym,
+                                            facultiesCount: u.faculties.length,
+                                            coursesCount: cCount,
+                                          });
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        <span>Excluir</span>
+                                      </button>
+                                    </td>
+                                  </tr>
+                                  {isExpanded && (
+                                    <tr className="bg-slate-50/80">
+                                      <td colSpan={5} className="px-4 py-3">
+                                        {u.faculties.length === 0 ? (
+                                          <p className="text-[11px] text-slate-500">
+                                            Esta instituição ainda não tem faculdades registadas.
+                                          </p>
+                                        ) : (
+                                          <div className="space-y-2">
+                                            <p className="text-[11px] font-bold text-slate-800">
+                                              Faculdades e Cursos de {u.acronym} ({u.faculties.length} faculdade(s) · {cCount} curso(s)):
+                                            </p>
+                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                              {u.faculties.map((f) => (
+                                                <div
+                                                  key={f.id}
+                                                  className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1.5"
+                                                >
+                                                  <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-100">
+                                                    <span className="font-semibold text-slate-900 text-[11px]">
+                                                      {f.name}
+                                                    </span>
+                                                    <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                                                      {f.courses.length} curso(s)
+                                                    </span>
+                                                  </div>
+                                                  {f.courses.length === 0 ? (
+                                                    <p className="text-[10px] text-slate-500">
+                                                      Sem cursos registados nesta faculdade.
+                                                    </p>
+                                                  ) : (
+                                                    <ul className="space-y-1">
+                                                      {f.courses.map((c) => (
+                                                        <li
+                                                          key={c.id}
+                                                          className="flex items-center justify-between gap-2 text-[11px] bg-slate-50 border border-slate-100 rounded px-2 py-1"
+                                                        >
+                                                          <span className="font-medium text-slate-800 truncate">
+                                                            {c.name}
+                                                          </span>
+                                                          <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                                                            {c.academicDegree} · {c.regime || 'Laboral'} · {c.totalSemesters}s
+                                                          </span>
+                                                        </li>
+                                                      ))}
+                                                    </ul>
+                                                  )}
+                                                </div>
+                                              ))}
+                                            </div>
+                                          </div>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  )}
+                                </React.Fragment>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Detalhe 2: Cursos & Regimes */}
+                  {activeKpiDetail === 'courses' && (() => {
+                    const q = kpiSearchQuery.trim().toLowerCase();
+                    const list = allCourses.filter((c) => {
+                      const reg = c.regime || 'Laboral';
+                      if (kpiCourseRegimeFilter !== 'Todos' && reg !== kpiCourseRegimeFilter) {
+                        return false;
+                      }
+                      if (!q) return true;
+                      return (
+                        c.name.toLowerCase().includes(q) ||
+                        c.universityAcronym.toLowerCase().includes(q) ||
+                        c.facultyName.toLowerCase().includes(q)
+                      );
+                    });
+                    return (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          {(['Todos', 'Laboral', 'Pós-laboral', 'EAD'] as const).map((reg) => (
+                            <button
+                              key={reg}
+                              type="button"
+                              onClick={() => setKpiCourseRegimeFilter(reg)}
+                              className={`px-2.5 py-1 rounded-lg font-semibold border cursor-pointer ${
+                                kpiCourseRegimeFilter === reg
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              {reg}{' '}
+                              {reg === 'Todos'
+                                ? `(${allCourses.length})`
+                                : `(${regimeBreakdown[reg]})`}
+                            </button>
+                          ))}
+                        </div>
+                        {list.length === 0 ? (
+                          <p className="text-xs text-slate-500 py-4 text-center">
+                            Nenhum curso encontrado para este filtro.
+                          </p>
+                        ) : (
+                          <div className="border border-slate-200 rounded-xl overflow-hidden overflow-x-auto max-h-80 overflow-y-auto">
+                            <table className="w-full text-left border-collapse text-xs">
+                              <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                                <tr>
+                                  <th className="py-2 px-3">IES</th>
+                                  <th className="py-2 px-3">Faculdade</th>
+                                  <th className="py-2 px-3">Curso</th>
+                                  <th className="py-2 px-3">Regime</th>
+                                  <th className="py-2 px-3">Plano</th>
+                                  <th className="py-2 px-3 text-right">Acções</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {list.map((c) => {
+                                  const customPlan = getCourseCurriculumPlan(c.id, c.name);
+                                  const disabledPlan = !customPlan && isCurriculumPlanDisabled(c.id, c.name);
+                                  return (
+                                    <tr key={`${c.universityId}_${c.id}`} className="hover:bg-slate-50">
+                                      <td className="py-2 px-3 font-mono font-bold text-[#0b4b75]">
+                                        {c.universityAcronym}
+                                      </td>
+                                      <td className="py-2 px-3 text-slate-600">{c.facultyName}</td>
+                                      <td className="py-2 px-3 font-semibold text-slate-900">
+                                        {c.name}{' '}
+                                        <span className="text-[10px] font-normal text-slate-500">
+                                          ({c.academicDegree} · {c.totalSemesters}s)
+                                        </span>
+                                      </td>
+                                      <td className="py-2 px-3 text-slate-700 whitespace-nowrap">
+                                        {c.regime || 'Laboral'}
+                                      </td>
+                                      <td className="py-2 px-3 whitespace-nowrap">
+                                        {customPlan ? (
+                                          <span className="px-2 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded font-semibold text-[10px]">
+                                            {customPlan.courses.length} cad.
+                                          </span>
+                                        ) : disabledPlan ? (
+                                          <span className="text-[11px] text-amber-700">Sem plano</span>
+                                        ) : (
+                                          <span className="text-[11px] text-slate-500">Modelo base</span>
+                                        )}
+                                      </td>
+                                      <td className="py-2 px-3 text-right whitespace-nowrap space-x-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setPlanTargetUnivId(c.universityId);
+                                            setPlanTargetFacId(c.facultyId);
+                                            setPlanTargetCourseId(c.id);
+                                            handleNavigateTab('admin_curriculum');
+                                          }}
+                                          className="px-2 py-1 text-[11px] font-semibold text-[#0b4b75] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                                        >
+                                          Plano
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setCatalogDeleteError(null);
+                                            setPendingCatalogDelete({
+                                              kind: 'course',
+                                              universityId: c.universityId,
+                                              universityAcronym: c.universityAcronym,
+                                              facultyId: c.facultyId,
+                                              facultyName: c.facultyName,
+                                              courseId: c.id,
+                                              name: c.name,
+                                            });
+                                          }}
+                                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                          <span>Excluir</span>
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* Detalhe 3: Planos Curriculares */}
+                  {activeKpiDetail === 'curricula' && (() => {
+                    const q = kpiSearchQuery.trim().toLowerCase();
+                    const customPlans = Object.values(customCoursePlans).filter(
+                      (p) =>
+                        !q ||
+                        p.courseName.toLowerCase().includes(q) ||
+                        (p.universityAcronym || '').toLowerCase().includes(q) ||
+                        (p.sourceFileName || '').toLowerCase().includes(q)
+                    );
+                    const baseTemplates = Object.entries(CURRICULUM_TEMPLATES).filter(
+                      ([key, tpl]) =>
+                        !q ||
+                        tpl.label.toLowerCase().includes(q) ||
+                        key.toLowerCase().includes(q)
+                    );
+                    return (
+                      <div className="space-y-4">
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-800 mb-2">
+                            Planos Personalizados pelo Administrador ({customPlans.length})
+                          </h4>
+                          {customPlans.length === 0 ? (
+                            <p className="text-xs text-slate-500 py-3 px-4 border border-dashed border-slate-200 rounded-xl">
+                              Nenhum plano curricular personalizado carregado ainda.
+                            </p>
+                          ) : (
+                            <div className="border border-slate-200 rounded-xl overflow-hidden overflow-x-auto max-h-64 overflow-y-auto">
+                              <table className="w-full text-left border-collapse text-xs">
+                                <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                                  <tr>
+                                    <th className="py-2 px-3">Curso</th>
+                                    <th className="py-2 px-3">IES</th>
+                                    <th className="py-2 px-3">Cadeiras / Créditos</th>
+                                    <th className="py-2 px-3">Origem</th>
+                                    <th className="py-2 px-3 text-right">Acções</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {customPlans.map((plan) => {
+                                    const creditsSum = plan.courses.reduce(
+                                      (acc, item) => acc + (Number(item.credits) || 0),
+                                      0
+                                    );
+                                    const matchedCourse = allCourses.find(
+                                      (c) =>
+                                        c.id === plan.courseKey ||
+                                        c.name.trim().toLowerCase() === plan.courseName.trim().toLowerCase()
+                                    );
+                                    return (
+                                      <tr key={plan.courseKey} className="hover:bg-slate-50">
+                                        <td className="py-2 px-3 font-semibold text-slate-900">
+                                          {plan.courseName}
+                                        </td>
+                                        <td className="py-2 px-3 font-mono text-[#0b4b75]">
+                                          {plan.universityAcronym || matchedCourse?.universityAcronym || '—'}
+                                        </td>
+                                        <td className="py-2 px-3 font-mono text-slate-700">
+                                          {plan.courses.length} cad. · {creditsSum} cr.
+                                        </td>
+                                        <td className="py-2 px-3 text-slate-600">
+                                          {plan.sourceFileName || 'Carregado pelo Admin'}
+                                        </td>
+                                        <td className="py-2 px-3 text-right whitespace-nowrap space-x-1.5">
+                                          {matchedCourse && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setPlanTargetUnivId(matchedCourse.universityId);
+                                                setPlanTargetFacId(matchedCourse.facultyId);
+                                                setPlanTargetCourseId(matchedCourse.id);
+                                                handleNavigateTab('admin_curriculum');
+                                              }}
+                                              className="px-2 py-1 text-[11px] font-semibold text-[#0b4b75] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                                            >
+                                              Editar
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setCatalogDeleteError(null);
+                                              setPendingCatalogDelete({
+                                                kind: 'curriculum',
+                                                courseKey: plan.courseKey,
+                                                courseName: plan.courseName,
+                                                universityAcronym: plan.universityAcronym,
+                                                subjectsCount: plan.courses.length,
+                                              });
+                                            }}
+                                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer"
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                            <span>Excluir Plano</span>
+                                          </button>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+
+                        <div>
+                          <h4 className="text-xs font-bold text-slate-800 mb-2">
+                            Modelos Curriculares Base de Referência ({baseTemplates.length})
+                          </h4>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            {baseTemplates.map(([key, tpl]) => {
+                              const creditsSum = tpl.courses.reduce(
+                                (acc, item) => acc + (Number(item.credits) || 0),
+                                0
+                              );
+                              return (
+                                <div
+                                  key={key}
+                                  className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex flex-col justify-between gap-2 text-xs"
+                                >
+                                  <div>
+                                    <p className="font-bold text-slate-900">{tpl.label}</p>
+                                    <p className="text-[11px] text-slate-600 mt-0.5">
+                                      {tpl.courses.length} disciplinas · {creditsSum} créditos
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNavigateTab('admin_curriculum')}
+                                    className="self-start text-[11px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                                  >
+                                    Aplicar a um curso →
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Detalhe 4: Diretores & Estudantes */}
+                  {activeKpiDetail === 'people' && (() => {
+                    const q = kpiSearchQuery.trim().toLowerCase();
+                    const dirList = registeredDirectors.filter(
+                      (d) =>
+                        !q ||
+                        d.fullName.toLowerCase().includes(q) ||
+                        (d.nuit || '').toLowerCase().includes(q) ||
+                        d.courseName.toLowerCase().includes(q) ||
+                        d.universityAcronym.toLowerCase().includes(q)
+                    );
+                    const stuList = studentsList.filter(
+                      (s) =>
+                        !q ||
+                        s.fullName.toLowerCase().includes(q) ||
+                        s.studentNumber.toLowerCase().includes(q) ||
+                        s.courseName.toLowerCase().includes(q) ||
+                        s.universityAcronym.toLowerCase().includes(q) ||
+                        s.email.toLowerCase().includes(q)
+                    );
+                    return (
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div className="border border-slate-200 rounded-xl p-3 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <h4 className="text-xs font-bold text-slate-900">
+                              Diretores de Curso ({dirList.length})
+                            </h4>
+                            <span className="text-[11px] text-slate-500">
+                              {lecturers.length} docentes registados
+                            </span>
+                          </div>
+                          {dirList.length === 0 ? (
+                            <p className="text-xs text-slate-500 py-4 text-center">
+                              Nenhum diretor de curso encontrado.
+                            </p>
+                          ) : (
+                            <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto text-xs">
+                              {dirList.map((d) => (
+                                <div key={d.id} className="py-2 flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-slate-900 truncate">
+                                      {d.fullName}{' '}
+                                      <span className="font-normal text-slate-500">({d.title})</span>
+                                    </p>
+                                    <p className="text-[11px] text-slate-600 truncate">
+                                      {d.universityAcronym} · {d.courseName}
+                                    </p>
+                                    <p className="text-[10px] font-mono text-slate-500">
+                                      NUIT: {d.nuit || '—'} · {d.email}
+                                    </p>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="border border-slate-200 rounded-xl p-3 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <h4 className="text-xs font-bold text-slate-900">
+                              Estudantes Registados ({stuList.length})
+                            </h4>
+                            <span className="text-[11px] text-slate-500">
+                              {subjectAssignments.length} cadeiras atribuídas
+                            </span>
+                          </div>
+                          {stuList.length === 0 ? (
+                            <p className="text-xs text-slate-500 py-4 text-center">
+                              Nenhum estudante registado encontrado.
+                            </p>
+                          ) : (
+                            <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto text-xs">
+                              {stuList.map((s) => (
+                                <div key={s.uid} className="py-2 flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-slate-900 truncate">
+                                      {s.fullName}{' '}
+                                      <span className="font-mono text-[11px] text-[#0b4b75]">
+                                        ({s.studentNumber})
+                                      </span>
+                                    </p>
+                                    <p className="text-[11px] text-slate-600 truncate">
+                                      {s.universityAcronym} · {s.courseName} ({s.currentSemester}º sem.)
+                                    </p>
+                                    <p className="text-[10px] font-mono text-slate-500 truncate">
+                                      {s.email}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCatalogDeleteError(null);
+                                      setPendingDeleteTargets([s]);
+                                    }}
+                                    className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer shrink-0"
+                                    title="Excluir estudante"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
 
               {/* Resumo de Diretores de Curso */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
@@ -1306,32 +2289,38 @@ export function AdminWorkspaceShell() {
                     Gerir Diretores →
                   </button>
                 </div>
-                <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                        <th className="py-2.5 px-3">NUIT</th>
-                        <th className="py-2.5 px-3">Nome / Título</th>
-                        <th className="py-2.5 px-3">Instituição</th>
-                        <th className="py-2.5 px-3">Curso</th>
-                        <th className="py-2.5 px-3">E-mail</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {registeredDirectors.map((d) => (
-                        <tr key={d.id}>
-                          <td className="py-2.5 px-3 font-mono font-bold text-blue-900">{d.nuit || '—'}</td>
-                          <td className="py-2.5 px-3 font-semibold text-slate-900">
-                            {d.fullName} <span className="text-slate-500 font-normal">({d.title})</span>
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-700">{d.universityAcronym}</td>
-                          <td className="py-2.5 px-3 text-slate-700">{d.courseName}</td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">{d.email}</td>
+                {registeredDirectors.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-xl">
+                    Nenhum diretor de curso registado no sistema.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                          <th className="py-2.5 px-3">NUIT</th>
+                          <th className="py-2.5 px-3">Nome / Título</th>
+                          <th className="py-2.5 px-3">Instituição</th>
+                          <th className="py-2.5 px-3">Curso</th>
+                          <th className="py-2.5 px-3">E-mail</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {registeredDirectors.map((d) => (
+                          <tr key={d.id}>
+                            <td className="py-2.5 px-3 font-mono font-bold text-blue-900">{d.nuit || '—'}</td>
+                            <td className="py-2.5 px-3 font-semibold text-slate-900">
+                              {d.fullName} <span className="text-slate-500 font-normal">({d.title})</span>
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-700">{d.universityAcronym}</td>
+                            <td className="py-2.5 px-3 text-slate-700">{d.courseName}</td>
+                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">{d.email}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
 
               {/* Estudantes Registados (Base de Dados + Terminal) */}
@@ -1545,51 +2534,55 @@ export function AdminWorkspaceShell() {
                   </div>
                 </div>
 
-                <div className="border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                        <th className="py-2.5 px-3">NUIT (Login)</th>
-                        <th className="py-2.5 px-3">Senha</th>
-                        <th className="py-2.5 px-3">Nome / Título</th>
-                        <th className="py-2.5 px-3">IES / Curso</th>
-                        <th className="py-2.5 px-3">E-mail</th>
-                        <th className="py-2.5 px-3 text-right">Acções</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {registeredDirectors.map((dir) => (
-                        <tr key={dir.id} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-3 font-mono font-bold text-blue-900 whitespace-nowrap">
-                            {dir.nuit || '—'}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
-                            {dir.password || 'admin'}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <p className="font-semibold text-slate-900">{dir.fullName}</p>
-                            <p className="text-[11px] text-slate-500">{dir.title}</p>
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-700">
-                            <span className="font-semibold">{dir.universityAcronym}</span> · {dir.courseName}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">
-                            {dir.email}
-                          </td>
-                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (dir.nuit) {
-                                  logoutAdmin();
-                                  await loginAsDirector(dir.nuit, dir.password);
-                                }
-                              }}
-                              className="px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-lg mr-1.5 cursor-pointer"
-                            >
-                              Entrar
-                            </button>
-                            {registeredDirectors.length > 1 && (
+                {registeredDirectors.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-5 text-center border border-dashed border-slate-200 rounded-xl">
+                    Nenhum diretor de curso registado. Utilize o formulário abaixo para registar o primeiro diretor.
+                  </p>
+                ) : (
+                  <div className="border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                          <th className="py-2.5 px-3">NUIT (Login)</th>
+                          <th className="py-2.5 px-3">Senha</th>
+                          <th className="py-2.5 px-3">Nome / Título</th>
+                          <th className="py-2.5 px-3">IES / Curso</th>
+                          <th className="py-2.5 px-3">E-mail</th>
+                          <th className="py-2.5 px-3 text-right">Acções</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {registeredDirectors.map((dir) => (
+                          <tr key={dir.id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-3 font-mono font-bold text-blue-900 whitespace-nowrap">
+                              {dir.nuit || '—'}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                              {dir.password || 'admin'}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <p className="font-semibold text-slate-900">{dir.fullName}</p>
+                              <p className="text-[11px] text-slate-500">{dir.title}</p>
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-700">
+                              <span className="font-semibold">{dir.universityAcronym}</span> · {dir.courseName}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">
+                              {dir.email}
+                            </td>
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (dir.nuit) {
+                                    logoutAdmin();
+                                    await loginAsDirector(dir.nuit, dir.password);
+                                  }
+                                }}
+                                className="px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-lg mr-1.5 cursor-pointer"
+                              >
+                                Entrar
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => deleteDirectorByAdmin(dir.id)}
@@ -1598,13 +2591,13 @@ export function AdminWorkspaceShell() {
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
 
               <form
@@ -1972,28 +2965,188 @@ export function AdminWorkspaceShell() {
                           (acc, f) => acc + f.courses.length,
                           0
                         );
+                        const isExpanded = expandedUnivIds.has(u.id);
                         return (
-                          <tr key={u.id} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-3 font-mono font-bold text-[#0b4b75] whitespace-nowrap">
-                              {u.acronym}
-                            </td>
-                            <td className="py-2.5 px-3 font-semibold text-slate-900">{u.name}</td>
-                            <td className="py-2.5 px-3 text-slate-700">{u.faculties.length}</td>
-                            <td className="py-2.5 px-3 text-slate-700">{courseCount}</td>
-                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setCourseTargetUnivId(u.id);
-                                  setCourseTargetFacId(u.faculties[0]?.id || '');
-                                  handleNavigateTab('admin_courses');
-                                }}
-                                className="px-2.5 py-1 text-[11px] font-semibold text-[#0b4b75] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
-                              >
-                                Gerir Cursos
-                              </button>
-                            </td>
-                          </tr>
+                          <React.Fragment key={u.id}>
+                            <tr className="hover:bg-slate-50">
+                              <td className="py-2.5 px-3 font-mono font-bold text-[#0b4b75] whitespace-nowrap">
+                                {u.acronym}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleExpandUniv(u.id)}
+                                  aria-expanded={isExpanded}
+                                  title="Clique para ver a lista de faculdades e cursos"
+                                  className="inline-flex items-center gap-1.5 text-left font-semibold text-blue-950 hover:text-[#0b4b75] hover:underline cursor-pointer"
+                                >
+                                  <span>{u.name}</span>
+                                  {isExpanded ? (
+                                    <ChevronUp className="w-3.5 h-3.5 text-[#0b4b75] shrink-0" />
+                                  ) : (
+                                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                  )}
+                                </button>
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-700">{u.faculties.length}</td>
+                              <td className="py-2.5 px-3 text-slate-700">{courseCount}</td>
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleExpandUniv(u.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg cursor-pointer"
+                                >
+                                  <span>{isExpanded ? 'Ocultar Faculdades e Cursos' : 'Faculdades & Cursos'}</span>
+                                  {isExpanded ? (
+                                    <ChevronUp className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCourseTargetUnivId(u.id);
+                                    setCourseTargetFacId(u.faculties[0]?.id || '');
+                                    handleNavigateTab('admin_courses');
+                                  }}
+                                  className="px-2.5 py-1 text-[11px] font-semibold text-[#0b4b75] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                                >
+                                  Gerir Cursos
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCatalogDeleteError(null);
+                                    setPendingCatalogDelete({
+                                      kind: 'university',
+                                      universityId: u.id,
+                                      name: u.name,
+                                      acronym: u.acronym,
+                                      facultiesCount: u.faculties.length,
+                                      coursesCount: courseCount,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer"
+                                  title="Excluir instituição"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Excluir</span>
+                                </button>
+                              </td>
+                            </tr>
+                            {isExpanded && (
+                              <tr className="bg-slate-50/70">
+                                <td colSpan={5} className="px-4 py-3">
+                                  {u.faculties.length === 0 ? (
+                                    <p className="text-[11px] text-slate-500">
+                                      Esta instituição ainda não tem faculdades registadas.
+                                    </p>
+                                  ) : (
+                                    <div className="space-y-2.5">
+                                      <p className="text-[11px] font-bold text-slate-800">
+                                        Faculdades e Cursos de {u.acronym} — {u.name}:
+                                      </p>
+                                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                        {u.faculties.map((f) => (
+                                          <div
+                                            key={f.id}
+                                            className="p-3 bg-white border border-slate-200 rounded-xl space-y-2"
+                                          >
+                                            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                                              <div className="min-w-0">
+                                                <p className="font-bold text-slate-900 truncate">
+                                                  {f.name}
+                                                </p>
+                                                <p className="text-[10px] text-slate-500">
+                                                  {f.courses.length} curso(s) registado(s)
+                                                </p>
+                                              </div>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setCatalogDeleteError(null);
+                                                  setPendingCatalogDelete({
+                                                    kind: 'faculty',
+                                                    universityId: u.id,
+                                                    universityAcronym: u.acronym,
+                                                    facultyId: f.id,
+                                                    name: f.name,
+                                                    coursesCount: f.courses.length,
+                                                  });
+                                                }}
+                                                className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded cursor-pointer shrink-0"
+                                              >
+                                                <Trash2 className="w-3 h-3" />
+                                                <span>Excluir</span>
+                                              </button>
+                                            </div>
+
+                                            {f.courses.length === 0 ? (
+                                              <p className="text-[11px] text-slate-500">
+                                                Nenhum curso registado nesta faculdade.
+                                              </p>
+                                            ) : (
+                                              <ul className="space-y-1.5">
+                                                {f.courses.map((c) => (
+                                                  <li
+                                                    key={c.id}
+                                                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-50 border border-slate-100 rounded-lg text-[11px]"
+                                                  >
+                                                    <div className="min-w-0">
+                                                      <p className="font-semibold text-slate-800 truncate">
+                                                        {c.name}
+                                                      </p>
+                                                      <p className="text-[10px] text-slate-500">
+                                                        {c.academicDegree} · {c.regime || 'Laboral'} · {c.totalSemesters} semestres
+                                                      </p>
+                                                    </div>
+                                                    <div className="flex items-center gap-1 shrink-0">
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                          setPlanTargetUnivId(u.id);
+                                                          setPlanTargetFacId(f.id);
+                                                          setPlanTargetCourseId(c.id);
+                                                          handleNavigateTab('admin_curriculum');
+                                                        }}
+                                                        className="px-2 py-0.5 text-[10px] font-semibold text-[#0b4b75] bg-blue-50 hover:bg-blue-100 rounded cursor-pointer"
+                                                      >
+                                                        Plano
+                                                      </button>
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                          setCatalogDeleteError(null);
+                                                          setPendingCatalogDelete({
+                                                            kind: 'course',
+                                                            universityId: u.id,
+                                                            universityAcronym: u.acronym,
+                                                            facultyId: f.id,
+                                                            facultyName: f.name,
+                                                            courseId: c.id,
+                                                            name: c.name,
+                                                          });
+                                                        }}
+                                                        className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                                        title={`Excluir ${c.name}`}
+                                                      >
+                                                        <Trash2 className="w-3 h-3" />
+                                                      </button>
+                                                    </div>
+                                                  </li>
+                                                ))}
+                                              </ul>
+                                            )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
                         );
                       })}
                     </tbody>
@@ -2231,8 +3384,9 @@ export function AdminWorkspaceShell() {
                     <tbody className="divide-y divide-slate-100">
                       {filteredCourses.map((c) => {
                         const customPlan = getCourseCurriculumPlan(c.id, c.name);
+                        const disabledPlan = !customPlan && isCurriculumPlanDisabled(c.id, c.name);
                         return (
-                          <tr key={c.id} className="hover:bg-slate-50">
+                          <tr key={`${c.universityId}_${c.id}`} className="hover:bg-slate-50">
                             <td className="py-2.5 px-3 font-mono font-bold text-[#0b4b75]">
                               {c.universityAcronym}
                             </td>
@@ -2251,11 +3405,13 @@ export function AdminWorkspaceShell() {
                                 <span className="px-2 py-0.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded font-semibold text-[10px]">
                                   {customPlan.courses.length} cadeiras
                                 </span>
+                              ) : disabledPlan ? (
+                                <span className="text-[11px] text-amber-700 font-medium">Sem plano</span>
                               ) : (
                                 <span className="text-[11px] text-slate-400">Modelo / Padrão</span>
                               )}
                             </td>
-                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2267,6 +3423,26 @@ export function AdminWorkspaceShell() {
                                 className="px-2.5 py-1 text-[11px] font-semibold text-[#0b4b75] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
                               >
                                 Carregar Plano
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCatalogDeleteError(null);
+                                  setPendingCatalogDelete({
+                                    kind: 'course',
+                                    universityId: c.universityId,
+                                    universityAcronym: c.universityAcronym,
+                                    facultyId: c.facultyId,
+                                    facultyName: c.facultyName,
+                                    courseId: c.id,
+                                    name: c.name,
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg cursor-pointer"
+                                title="Excluir curso"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Excluir</span>
                               </button>
                             </td>
                           </tr>
@@ -2537,6 +3713,25 @@ export function AdminWorkspaceShell() {
                       </p>
                     )}
                   </div>
+                  {planTargetCourse && (activeCoursePlan !== null || effectiveCourseSubjects.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCatalogDeleteError(null);
+                        setPendingCatalogDelete({
+                          kind: 'curriculum',
+                          courseKey: activeCoursePlan?.courseKey || planTargetCourse.id,
+                          courseName: planTargetCourse.name,
+                          universityAcronym: planTargetUniv?.acronym,
+                          subjectsCount: effectiveCourseSubjects.length,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg cursor-pointer self-start"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Excluir Plano do Curso</span>
+                    </button>
+                  )}
                 </div>
 
                 {effectiveCourseSubjects.length === 0 ? (
@@ -2721,6 +3916,246 @@ export function AdminWorkspaceShell() {
           </div>
         </div>
       )}
+
+      {/* Modal de confirmação para limpar TODOS os dados de teste do sistema */}
+      {showResetAllModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4 print:hidden no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reset-all-system-data-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden">
+            <div className="bg-red-50 border-b border-red-100 px-5 py-4 flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-red-100 text-red-700 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 id="reset-all-system-data-title" className="text-sm font-bold text-red-950">
+                  Limpar TODOS os Dados de Teste do Sistema?
+                </h3>
+                <p className="text-xs text-red-800 mt-1">
+                  Esta acção remove todos os registos de teste e deixa o sistema completamente vazio para utilização em produção.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs text-slate-700">
+              <div className="rounded-xl border border-red-200 bg-red-50/50 p-3 space-y-1">
+                <p className="font-bold text-red-900">O que será EXCLUÍDO (Base de Dados + Navegador):</p>
+                <p className="text-red-800">
+                  Todos os estudantes, matrículas, semestres, notas, históricos, documentos, chats, diretores de curso, docentes, atribuições, configurações de curso, planos personalizados e instituições/cursos personalizados.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-1">
+                <p className="font-bold text-emerald-900">O que será MANTIDO intacto:</p>
+                <p className="text-emerald-800">
+                  Acesso do Administrador do Sistema ({SYSTEM_ADMIN_PROFILE.email}), Memória Descritiva e catálogos base de referência das IES de Moçambique.
+                </p>
+              </div>
+
+              {resetAllModalError && (
+                <div className="rounded-xl border border-red-300 bg-red-50 p-3 text-red-900 font-semibold">
+                  {resetAllModalError}
+                </div>
+              )}
+
+              {!isSystemOwnerConnected && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2">
+                  <p className="text-amber-900 font-semibold">
+                    Conta Google do proprietário não ligada
+                  </p>
+                  <p className="text-amber-800">
+                    Para limpar também quaisquer dados guardados na base de dados na nuvem, ligue a conta {SYSTEM_ADMIN_PROFILE.email}. Sem esta ligação, apenas os dados locais deste navegador serão limpos.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setResetAllModalError(null);
+                      try {
+                        await signInWithGoogle();
+                      } catch (err) {
+                        setResetAllModalError(
+                          (err as Error)?.message || 'Não foi possível ligar a conta do proprietário.'
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Ligar Conta do Proprietário</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowResetAllModal(false);
+                  setResetAllModalError(null);
+                }}
+                disabled={isResettingAllData}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                Não, Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmResetAllSystemData}
+                disabled={isResettingAllData}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60"
+              >
+                {isResettingAllData ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>A limpar sistema...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {isSystemOwnerConnected
+                        ? 'Sim, Limpar Tudo (BD + Local)'
+                        : 'Sim, Limpar Dados Locais'}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de confirmação para excluir Instituição, Faculdade, Curso ou Plano Curricular */}
+      {pendingCatalogDelete && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4 print:hidden no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-catalog-item-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden">
+            <div className="bg-red-50 border-b border-red-100 px-5 py-4 flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-red-100 text-red-700 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 id="delete-catalog-item-title" className="text-sm font-bold text-red-950">
+                  {pendingCatalogDelete.kind === 'university' &&
+                    `Excluir Instituição "${pendingCatalogDelete.acronym} — ${pendingCatalogDelete.name}"?`}
+                  {pendingCatalogDelete.kind === 'faculty' &&
+                    `Excluir Faculdade "${pendingCatalogDelete.name}"?`}
+                  {pendingCatalogDelete.kind === 'course' &&
+                    `Excluir Curso "${pendingCatalogDelete.name}"?`}
+                  {pendingCatalogDelete.kind === 'curriculum' &&
+                    `Excluir Plano Curricular de "${pendingCatalogDelete.courseName}"?`}
+                </h3>
+                <p className="text-xs text-red-800 mt-1">
+                  {pendingCatalogDelete.kind === 'university' &&
+                    `Esta acção remove a instituição e as suas ${pendingCatalogDelete.facultiesCount} faculdade(s) e ${pendingCatalogDelete.coursesCount} curso(s) do catálogo activo.`}
+                  {pendingCatalogDelete.kind === 'faculty' &&
+                    `Esta acção remove a faculdade de ${pendingCatalogDelete.universityAcronym} e os seus ${pendingCatalogDelete.coursesCount} curso(s).`}
+                  {pendingCatalogDelete.kind === 'course' &&
+                    `O curso deixará de estar disponível em ${pendingCatalogDelete.universityAcronym} (${pendingCatalogDelete.facultyName}).`}
+                  {pendingCatalogDelete.kind === 'curriculum' &&
+                    `As ${pendingCatalogDelete.subjectsCount} disciplina(s) associadas a este plano curricular serão removidas do curso.`}
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs text-slate-700">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-1">
+                <p className="font-bold text-emerald-900">O que permanece intacto:</p>
+                <p className="text-emerald-800">
+                  Memória Descritiva, conta do Administrador, históricos já lançados de estudantes existentes e restantes itens do catálogo.
+                </p>
+              </div>
+
+              {catalogDeleteError && (
+                <div className="rounded-xl border border-red-300 bg-red-50 p-3 text-red-900 font-semibold">
+                  {catalogDeleteError}
+                </div>
+              )}
+
+              {!isSystemOwnerConnected && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2">
+                  <p className="text-amber-900 font-semibold">
+                    Conta Google do proprietário não ligada
+                  </p>
+                  <p className="text-amber-800">
+                    Para sincronizar esta exclusão na base de dados na nuvem, ligue a conta {SYSTEM_ADMIN_PROFILE.email}. Sem esta ligação, a exclusão será aplicada localmente neste navegador.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setCatalogDeleteError(null);
+                      try {
+                        await signInWithGoogle();
+                      } catch (err) {
+                        setCatalogDeleteError(
+                          (err as Error)?.message || 'Não foi possível ligar a conta do proprietário.'
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Ligar Conta do Proprietário</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingCatalogDelete(null);
+                  setCatalogDeleteError(null);
+                }}
+                disabled={isDeletingCatalogItem}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                Não, Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmCatalogDelete}
+                disabled={isDeletingCatalogItem}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60"
+              >
+                {isDeletingCatalogItem ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>A excluir...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Sim, Confirmar e Excluir</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal para Editar Todos os Dados Pessoais do Administrador e Fotografia */}
+      <AdminPersonalDataModal
+        isOpen={isEditPersonalDataOpen}
+        onClose={() => setIsEditPersonalDataOpen(false)}
+        onProfileUpdated={(updated) => setAdminProfile(updated)}
+      />
+
+      {/* Modal Sobre o Sistema e Suporte Técnico */}
+      <AboutAndSupportModal
+        isOpen={isAboutSupportOpen}
+        onClose={() => setIsAboutSupportOpen(false)}
+      />
     </div>
   );
 }

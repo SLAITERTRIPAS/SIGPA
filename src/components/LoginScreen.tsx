@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, UserPlus } from 'lucide-react';
+import { HelpCircle, Lock, UserPlus } from 'lucide-react';
 import { useAcademic } from '../context/AcademicContext';
 import { formatAuthError, getLastUsedStudentNumber } from '../utils/studentAuth';
 import { MfaResetModal } from './MfaResetModal';
@@ -7,6 +7,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { StudentOnboarding } from './StudentOnboarding';
 import { LiveWeatherPill } from './LiveWeatherPill';
 import { SYSTEM_ADMIN_PROFILE } from '../data/defaultDirectorData';
+import { AboutAndSupportModal } from './AboutAndSupportModal';
 
 export function LoginScreen() {
   const {
@@ -30,6 +31,7 @@ export function LoginScreen() {
 
   const [showMfaModal, setShowMfaModal] = useState(false);
   const [showFullCreateAccount, setShowFullCreateAccount] = useState(false);
+  const [showAboutSupport, setShowAboutSupport] = useState(false);
 
   if (showFullCreateAccount) {
     return (
@@ -130,13 +132,13 @@ export function LoginScreen() {
 
   return (
     <div className="min-h-screen w-full bg-[#e6e6e6] flex flex-col items-center justify-center p-4 sm:p-6 font-sans relative overflow-hidden">
-      {/* Localização e Temperatura em tempo real logo ao abrir o sistema */}
-      <div className="relative z-10 w-full max-w-[440px] flex justify-center sm:justify-end mb-4">
+      {/* Localização e Temperatura em tempo real + Data/Hora logo ao abrir o sistema */}
+      <div className="relative z-10 w-full max-w-[460px] flex justify-center mb-4">
         <LiveWeatherPill />
       </div>
 
       {/* Container com efeito de folhas de papel empilhadas */}
-      <div className="relative w-full max-w-[440px]">
+      <div className="relative w-full max-w-[460px]">
         {/* Folha traseira inclinada à esquerda */}
         <div
           aria-hidden="true"
@@ -150,24 +152,27 @@ export function LoginScreen() {
 
         {/* Cartão principal */}
         <div className="relative bg-[#fbfbfb] border border-[#d0d0d0] shadow-md flex flex-col">
-          <div className="px-7 sm:px-10 pt-8 pb-7 flex flex-col items-center">
-            {/* Título principal */}
-            <h1 className="text-[20px] sm:text-[22px] font-bold text-[#4a5568] tracking-tight text-center leading-snug max-w-[360px]">
-              Sistema Inteligente de Gestão do Percurso Académico
-            </h1>
-
-            {/* Logotipo oficial do sistema */}
-            <div className="mt-4 mb-5 flex flex-col items-center gap-2">
-              <div className="w-36 h-36 rounded-2xl bg-white border border-[#d6deeb] shadow-xs p-2 flex items-center justify-center overflow-hidden">
+          <div className="pl-3.5 pr-5 sm:pl-4 sm:pr-6 pt-5 pb-7 flex flex-col items-center">
+            {/* Logotipo oficial e Nome do Sistema alinhados mais à esquerda */}
+            <div className="w-full flex items-center gap-3 text-left pb-4 mb-5 border-b border-[#e5e7eb]">
+              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl bg-white border border-[#d6deeb] shadow-xs p-1.5 flex items-center justify-center shrink-0 overflow-hidden">
                 <img
-                  src="/assets/aistudio/image_c8e2a82d.png"
-                  alt="SIGPA — Sistema Inteligente de Gestão do Percurso Académico"
+                  src="/assets/aistudio/SIGPA_517fff9d.png"
+                  alt="SIGPA — Sistema de Gestão do Percurso Académico"
                   className="w-full h-full object-contain"
                 />
               </div>
-              <p className="text-[11px] font-medium uppercase tracking-wider text-[#64748b]">
-                Acesso Multi-Institucional
-              </p>
+              <div className="min-w-0 flex-1">
+                <span className="text-xs font-extrabold tracking-wider text-[#0b4b75] uppercase block">
+                  SIGPA
+                </span>
+                <h1 className="text-[17px] sm:text-[19px] font-bold text-[#1e293b] tracking-tight leading-snug">
+                  Sistema de Gestão do Percurso Académico
+                </h1>
+                <p className="text-[11px] font-medium uppercase tracking-wider text-[#64748b] mt-0.5">
+                  Acesso Multi-Institucional
+                </p>
+              </div>
             </div>
 
             {/* Mensagens de erro ou aviso */}
@@ -290,12 +295,24 @@ export function LoginScreen() {
             <div className="flex justify-center">
               <PWAInstallButton variant="subtle" />
             </div>
+            {/* Botão de Sobre o Sistema e Suporte Técnico */}
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAboutSupport(true)}
+                className="inline-flex items-center gap-1.5 text-xs text-[#0b4b75] hover:text-[#083858] font-bold hover:underline cursor-pointer"
+              >
+                <HelpCircle className="w-3.5 h-3.5" />
+                <span>Sobre o Sistema & Suporte Técnico</span>
+              </button>
+            </div>
+
             <p className="text-[14px] text-[#222222]">
               © 2026 <span className="text-[#8a8a8a] mx-1">|</span>{' '}
               <span className="font-bold text-[#8a8a8a]">Ensino Superior de Moçambique</span>
             </p>
             <p className="mt-0.5 text-[12px] text-[#666666]">
-              © <span className="font-bold">SIGPA</span> · Sistema Inteligente de Gestão do Percurso Académico
+              © <span className="font-bold">SIGPA</span> · Sistema de Gestão do Percurso Académico
             </p>
           </div>
         </div>
@@ -314,6 +331,12 @@ export function LoginScreen() {
             setPassword('');
           }
         }}
+      />
+
+      {/* Modal Sobre o Sistema e Suporte Técnico */}
+      <AboutAndSupportModal
+        isOpen={showAboutSupport}
+        onClose={() => setShowAboutSupport(false)}
       />
     </div>
   );

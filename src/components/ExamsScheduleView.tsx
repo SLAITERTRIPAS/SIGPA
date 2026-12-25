@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Calendar,
@@ -11,6 +11,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useAcademic } from '../context/AcademicContext';
+import { usePdfPrint } from '../context/PdfPrintContext';
 import { AppView, SemesterRecord, SemesterSubject } from '../types/academic';
 import {
   EAD_EXAM_TIME_SLOTS,
@@ -531,8 +532,11 @@ export function ExamsScheduleView({ onNavigate }: { onNavigate: (view: AppView) 
     );
   };
 
+  const { openPdfFromElement } = usePdfPrint();
+  const printableRef = useRef<HTMLDivElement | null>(null);
+
   return (
-    <div className="space-y-6">
+    <div ref={printableRef} className="space-y-6 printable-document">
       <DocumentHeader documentTitle={selectedDocTitle} />
 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 no-print">
@@ -562,7 +566,14 @@ export function ExamsScheduleView({ onNavigate }: { onNavigate: (view: AppView) 
           )}
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() =>
+              openPdfFromElement(printableRef.current, {
+                title: selectedDocTitle || 'Calendário de Exames',
+                subtitle: institutionSubtitle || undefined,
+                fileName: 'calendario_exames_sigpa.pdf',
+                justifyText: true,
+              })
+            }
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />

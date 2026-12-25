@@ -28,6 +28,8 @@ export interface LiveLocationInfo {
   lat: number;
   lon: number;
   source: 'gps' | 'ip' | 'profile' | 'manual';
+  accuracy?: number;
+  updatedAt?: number;
 }
 
 interface CoordPoint {
@@ -53,7 +55,7 @@ export const PROVINCE_CAPITAL_COORDS: Record<string, CoordPoint> = {
 };
 
 // Coordenadas de distritos mais frequentes para carregamento instantâneo sem geocoding extra
-const KNOWN_DISTRICT_COORDS: Record<string, CoordPoint> = {
+export const KNOWN_DISTRICT_COORDS: Record<string, CoordPoint> = {
   dist_mpm_ka_mubukwana: { lat: -25.885, lon: 32.565 },
   dist_mpm_ka_mpfumu: { lat: -25.968, lon: 32.583 },
   dist_mpm_nhlamankulu: { lat: -25.943, lon: 32.561 },
@@ -379,9 +381,9 @@ export function WeatherLocationsModal({
 
   const sourceBadge =
     liveLocation.source === 'gps'
-      ? { label: 'GPS Activo', className: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40' }
+      ? { label: 'GPS / Satélite Activo', className: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40' }
       : liveLocation.source === 'ip'
-        ? { label: 'Localizado por IP', className: 'bg-sky-500/20 text-sky-200 border-sky-400/40' }
+        ? { label: 'Rede / IP Aproximado', className: 'bg-sky-500/20 text-sky-200 border-sky-400/40' }
         : liveLocation.source === 'manual'
           ? { label: 'Seleccionado', className: 'bg-amber-400/20 text-amber-200 border-amber-400/40' }
           : { label: 'Offline / Perfil', className: 'bg-slate-500/20 text-slate-200 border-slate-400/40' };
@@ -418,10 +420,24 @@ export function WeatherLocationsModal({
                 </span>
                 <span className="text-amber-300 font-mono font-bold tabular-nums">
                   {weather
-                    ? `${weather.temp}°C (Máx ${weather.max}° / Mín ${weather.min}°)`
-                    : 'A obter temperatura...'}
+                    ? `${weather.temp}°C (Máx ${weather.max}°C / Mín ${weather.min}°C)`
+                    : 'A obter temperatura em tempo real...'}
                 </span>
               </p>
+              {Number.isFinite(liveLocation.lat) && Number.isFinite(liveLocation.lon) && (
+                <p className="text-[11px] font-mono text-slate-300 mt-0.5 tabular-nums">
+                  Coordenadas: {liveLocation.lat.toFixed(5)}, {liveLocation.lon.toFixed(5)}
+                  {typeof liveLocation.accuracy === 'number' && Number.isFinite(liveLocation.accuracy)
+                    ? ` · Precisão: ±${Math.round(liveLocation.accuracy)} m`
+                    : ''}
+                  {typeof liveLocation.updatedAt === 'number'
+                    ? ` · Actualizado às ${new Date(liveLocation.updatedAt).toLocaleTimeString('pt-PT', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}`
+                    : ''}
+                </p>
+              )}
             </div>
 
             <button
@@ -448,13 +464,13 @@ export function WeatherLocationsModal({
               )}
               <span>
                 {detectingLocation
-                  ? 'A localizar posição actual...'
-                  : 'Activar Localizador Automático'}
+                  ? 'A sincronizar GPS / Satélite...'
+                  : 'Detectar Local Exacto (GPS / Satélite)'}
               </span>
             </button>
 
             <span className="text-[11px] text-blue-200/80">
-              Toque numa província para ver a temperatura real de cada distrito.
+              Ou escolha manualmente uma província e distrito abaixo.
             </span>
           </div>
 

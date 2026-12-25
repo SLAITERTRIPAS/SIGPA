@@ -1,5 +1,6 @@
 import { AcademicProvider, useAcademic } from './context/AcademicContext';
 import { LiveWeatherProvider } from './context/LiveWeatherContext';
+import { PdfPrintProvider } from './context/PdfPrintContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginScreen } from './components/LoginScreen';
 import { StudentOnboarding } from './components/StudentOnboarding';
@@ -93,19 +94,21 @@ export default function App() {
             onAcknowledgeManualInstall={acknowledgeManualInstall}
           />
         ) : (
-          <AcademicProvider>
-            <AcademicRouter />
-            <PWAInstallButton
-              variant="floating"
-              isInstallable={isInstallable}
-              isInstalled={isInstalled}
-              isIOS={isIOS}
-              isDesktop={isDesktop}
-              desktopOS={desktopOS}
-              onInstall={install}
-            />
-            <OfflineIndicator />
-          </AcademicProvider>
+          <PdfPrintProvider>
+            <AcademicProvider>
+              <AcademicRouter />
+              <PWAInstallButton
+                variant="floating"
+                isInstallable={isInstallable}
+                isInstalled={isInstalled}
+                isIOS={isIOS}
+                isDesktop={isDesktop}
+                desktopOS={desktopOS}
+                onInstall={install}
+              />
+              <OfflineIndicator />
+            </AcademicProvider>
+          </PdfPrintProvider>
         )}
       </LiveWeatherProvider>
     </ErrorBoundary>

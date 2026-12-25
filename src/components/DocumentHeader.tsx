@@ -22,6 +22,7 @@ export function DocumentHeader({
 
   return (
     <div
+      data-pdf-doc-header="true"
       className={`${printOnly ? 'hidden print:flex' : 'flex'} items-start gap-4 border-b border-slate-300 pb-4 mb-5 ${className}`}
     >
       <InstitutionLogo size="lg" shape="circle" />

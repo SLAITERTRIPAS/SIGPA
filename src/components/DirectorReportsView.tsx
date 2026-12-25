@@ -120,15 +120,37 @@ export function DirectorReportsView({ onNavigate }: { onNavigate: (view: AppView
             Sumário de Direção de Curso
           </h3>
           <div className="space-y-3 text-xs text-slate-600 leading-relaxed">
-            <p>
-              O aproveitamento académico do <span className="font-bold text-slate-900">{selectedLevel === 0 ? 'Consolidado Global' : `${selectedLevel}º Nível`}</span> encontra-se em patamares <span className="font-bold text-emerald-800">normais de conformidade regulamentar</span>.
-            </p>
-            <p>
-              As disciplinas com taxas de aprovação inferiores a 65% foram sinalizadas com o indicador de <span className="font-bold text-amber-800">Atenção</span> para acompanhamento pedagógico reforçado pelo corpo docente.
-            </p>
+            {report.totalEnrollments === 0 ? (
+              <p>
+                Ainda não existem avaliações reais registadas para o{' '}
+                <span className="font-bold text-slate-900">
+                  {selectedLevel === 0 ? 'Consolidado Global' : `${selectedLevel}º Nível`}
+                </span>
+                . Os indicadores serão apurados automaticamente a partir dos lançamentos reais.
+              </p>
+            ) : (
+              <>
+                <p>
+                  O aproveitamento académico do{' '}
+                  <span className="font-bold text-slate-900">
+                    {selectedLevel === 0 ? 'Consolidado Global' : `${selectedLevel}º Nível`}
+                  </span>{' '}
+                  apresenta uma taxa de aprovação de{' '}
+                  <span className="font-bold text-emerald-800">{report.overallPassRate}%</span>.
+                </p>
+                <p>
+                  As disciplinas com taxas de aprovação inferiores a 65% são sinalizadas com o indicador de{' '}
+                  <span className="font-bold text-amber-800">Atenção</span> para acompanhamento pedagógico.
+                </p>
+              </>
+            )}
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-1">
               <p className="font-semibold text-slate-950">Diretor Responsável</p>
-              <p className="text-slate-800">{courseManagement.directorName} ({courseManagement.directorEmail})</p>
+              <p className="text-slate-800">
+                {courseManagement.directorName
+                  ? `${courseManagement.directorName}${courseManagement.directorEmail ? ` (${courseManagement.directorEmail})` : ''}`
+                  : 'Não atribuído'}
+              </p>
             </div>
           </div>
         </div>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -11,6 +11,7 @@ import {
   Search,
 } from 'lucide-react';
 import { useAcademic } from '../context/AcademicContext';
+import { usePdfPrint } from '../context/PdfPrintContext';
 import { AppView, SubjectResult } from '../types/academic';
 import { getLevelAndSemester } from '../utils/academicLevels';
 import { DocumentHeader } from './DocumentHeader';
@@ -49,6 +50,8 @@ export function TakenCoursesView({ onNavigate }: { onNavigate: (view: AppView) =
     history,
     setSelectedSemesterNumber,
   } = useAcademic();
+  const { openPdfFromElement } = usePdfPrint();
+  const printableRef = useRef<HTMLDivElement | null>(null);
 
   const [filterTab, setFilterTab] = useState<GradeFilterTab>('all');
   const [semesterFilter, setSemesterFilter] = useState<number | 'all'>('all');
@@ -187,7 +190,7 @@ export function TakenCoursesView({ onNavigate }: { onNavigate: (view: AppView) =
   };
 
   return (
-    <div className="space-y-6">
+    <div ref={printableRef} className="space-y-6 printable-document">
       <DocumentHeader
         documentTitle="Consulta de Cadeiras Já Feitas (Com e Sem Notas)"
         metaLine={`Estudante: ${profile.fullName} · Nº ${profile.studentNumber} · ${profile.courseName}`}
@@ -207,7 +210,14 @@ export function TakenCoursesView({ onNavigate }: { onNavigate: (view: AppView) =
         <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() =>
+              openPdfFromElement(printableRef.current, {
+                title: 'Cadeiras Já Feitas — Com e Sem Notas',
+                subtitle: `Estudante: ${profile.fullName} · Nº ${profile.studentNumber} · ${profile.courseName}`,
+                fileName: `cadeiras_feitas_${profile.studentNumber || 'sigpa'}.pdf`,
+                justifyText: true,
+              })
+            }
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />

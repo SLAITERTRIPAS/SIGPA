@@ -98,4 +98,25 @@
     break-after: auto !important;
     page-break-after: auto !important;
   }
+  .printable-document p:not(.text-center):not(.text-right):not(.no-justify),
+  .printable-document li:not(.text-center):not(.text-right),
+  .printable-document dd,
+  .printable-document blockquote,
+  .a4-page p:not(.text-center):not(.text-right):not(.no-justify),
+  .a4-page li:not(.text-center):not(.text-right) {
+    text-align: justify;
+    text-justify: inter-word;
+    line-height: 1.55;
+  }
+}
+
+.printable-document p:not(.text-center):not(.text-right):not(.no-justify),
+.printable-document li:not(.text-center):not(.text-right),
+.printable-document dd,
+.printable-document blockquote,
+.printable-document .justify-text,
+.a4-page p:not(.text-center):not(.text-right):not(.no-justify),
+.a4-page li:not(.text-center):not(.text-right) {
+  text-align: justify;
+  text-justify: inter-word;
 }

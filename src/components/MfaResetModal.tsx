@@ -166,11 +166,11 @@ export function MfaResetModal({ isOpen, onClose, onSuccess }: MfaResetModalProps
           studentNumber: studentNum,
           passwordHash: newHash,
           fullName: profile?.fullName || 'Estudante',
-          email: sentDestination.type === 'email' ? identifier.trim() : profile?.email || `${studentNum.toLowerCase()}@unipungue.ac.mz`,
+          email: sentDestination.type === 'email' ? identifier.trim() : profile?.email || '',
           phone: sentDestination.type === 'phone' ? identifier.trim() : profile?.phone || '',
           uid: profile?.uid || user?.uid || 'mfa_reset_' + Date.now(),
-          courseName: profile?.courseName || 'Licenciatura em Informática Aplicada',
-          universityAcronym: profile?.universityAcronym || 'UniPúnguè',
+          courseName: profile?.courseName || '',
+          universityAcronym: profile?.universityAcronym || 'IES',
           lastLoginAt: new Date().toISOString(),
         });
       }

@@ -18,11 +18,11 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
-          'assets/aistudio/image_c8e2a82d.png',
+          'assets/aistudio/SIGPA_517fff9d.png',
         ],
         manifest: {
           id: '/',
-          name: 'Sistema Inteligente de Gestão do Percurso Académico',
+          name: 'Sistema de Gestão do Percurso Académico',
           short_name: 'SIGPA',
           description:
             'Plataforma multi-institucional para estudantes e diretores de curso gerirem planos curriculares, inscrições, exames, notas e evolução académica.',
@@ -60,7 +60,7 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/**'],
           navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//],

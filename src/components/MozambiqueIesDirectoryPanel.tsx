@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  BookOpen,
   Building2,
+  ChevronDown,
+  ChevronUp,
   GitBranch,
   Globe,
   Landmark,
@@ -11,6 +14,7 @@ import {
   RotateCcw,
   Search,
 } from 'lucide-react';
+import { useAcademic } from '../context/AcademicContext';
 import {
   IesUnitType,
   LegalNature,
@@ -20,6 +24,7 @@ import {
   MOZAMBIQUE_IES_UNITS,
   MozambiqueIesUnit,
 } from '../data/mozambiqueIesDirectory';
+import { CatalogUniversity } from '../types/academic';
 
 interface MozambiqueIesDirectoryPanelProps {
   /** Optional handler to pre-fill the "Nova Instituição" registration form */
@@ -34,12 +39,41 @@ export function MozambiqueIesDirectoryPanel({
   onUseInRegistration,
   asPage = false,
 }: MozambiqueIesDirectoryPanelProps) {
+  const { universities } = useAcademic();
   const [viewMode, setViewMode] = useState<DirectoryViewMode>('geography');
   const [searchQuery, setSearchQuery] = useState('');
   const [provinceFilter, setProvinceFilter] = useState<string>('all');
   const [districtFilter, setDistrictFilter] = useState<string>('all');
   const [natureFilter, setNatureFilter] = useState<'all' | LegalNature>('all');
   const [unitTypeFilter, setUnitTypeFilter] = useState<'all' | IesUnitType>('all');
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
+
+  const toggleExpandInstitution = (key: string) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const findCatalogUniversity = (
+    catalogUniversityId?: string,
+    acronym?: string,
+    name?: string
+  ): CatalogUniversity | undefined => {
+    if (catalogUniversityId) {
+      const byId = universities.find((u) => u.id === catalogUniversityId);
+      if (byId) return byId;
+    }
+    const normAcr = (acronym || '').trim().toLowerCase();
+    const normName = (name || '').trim().toLowerCase();
+    return universities.find(
+      (u) =>
+        (normAcr && u.acronym.trim().toLowerCase() === normAcr) ||
+        (normName && u.name.trim().toLowerCase() === normName)
+    );
+  };
 
   const canonicalById = useMemo(() => {
     const map = new Map<string, (typeof MOZAMBIQUE_IES_CANONICAL)[number]>();
@@ -201,65 +235,150 @@ export function MozambiqueIesDirectoryPanel({
     setUnitTypeFilter('all');
   };
 
+  const renderFacultiesAndCoursesDrawer = (matchedUniv: CatalogUniversity | undefined, institutionLabel: string) => {
+    if (!matchedUniv || matchedUniv.faculties.length === 0) {
+      return (
+        <div className="mt-2.5 pt-2.5 border-t border-slate-100 text-[11px] text-slate-500">
+          Nenhuma faculdade ou curso registado no catálogo activo para <strong>{institutionLabel}</strong> até ao momento.
+        </div>
+      );
+    }
+
+    return (
+      <div className="mt-2.5 pt-2.5 border-t border-slate-200 space-y-2">
+        <p className="text-[11px] font-bold text-[#0b4b75]">
+          Faculdades e Cursos ({matchedUniv.faculties.length} faculdade(s) ·{' '}
+          {matchedUniv.faculties.reduce((acc, f) => acc + f.courses.length, 0)} curso(s)):
+        </p>
+        <div className="grid grid-cols-1 gap-2">
+          {matchedUniv.faculties.map((fac) => (
+            <div
+              key={fac.id}
+              className="rounded-lg bg-slate-50 border border-slate-200/80 p-2.5 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-900">{fac.name}</span>
+                <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                  {fac.courses.length} curso(s)
+                </span>
+              </div>
+              {fac.courses.length === 0 ? (
+                <p className="text-[10px] text-slate-500">Sem cursos registados nesta faculdade.</p>
+              ) : (
+                <ul className="space-y-1 pl-1">
+                  {fac.courses.map((course) => (
+                    <li
+                      key={course.id}
+                      className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white border border-slate-200/70 rounded px-2.5 py-1"
+                    >
+                      <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+                        <BookOpen className="w-3 h-3 text-[#0b4b75] shrink-0" />
+                        <span>{course.name}</span>
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-500">
+                        {course.academicDegree} · {course.regime || 'Laboral'} · {course.totalSemesters} sem.
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
   const renderUnitRow = (unit: MozambiqueIesUnit) => {
     const totalLinked = unitsCountByCanonical.get(unit.canonicalId) || 1;
     const isMultiUnit = totalLinked > 1;
+    const expandKey = `unit_${unit.id}`;
+    const isExpanded = expandedKeys.has(expandKey);
+    const matchedUniv = findCatalogUniversity(
+      unit.catalogUniversityId,
+      unit.acronym,
+      unit.institutionName
+    );
     return (
       <div
         key={unit.id}
-        className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 px-3.5 py-2.5 bg-white border border-slate-200/90 rounded-lg hover:border-slate-300 transition-colors"
+        className="flex flex-col gap-1 px-3.5 py-2.5 bg-white border border-slate-200/90 rounded-lg hover:border-slate-300 transition-colors"
       >
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="text-sm font-semibold text-slate-900">
-              {unit.institutionName}
-            </span>
-            <span className="text-xs font-mono text-slate-600">
-              ({unit.acronym})
-            </span>
-            {unit.unitType === 'Polo / Delegação' && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-900 bg-blue-50 px-2 py-0.5 rounded">
-                <GitBranch className="w-3 h-3 shrink-0" />
-                {unit.unitLabel}
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <button
+                type="button"
+                onClick={() => toggleExpandInstitution(expandKey)}
+                aria-expanded={isExpanded}
+                title="Clique para ver as faculdades e cursos desta instituição"
+                className="inline-flex items-center gap-1 text-left text-sm font-semibold text-blue-950 hover:text-[#0b4b75] hover:underline cursor-pointer"
+              >
+                <span>{unit.institutionName}</span>
+                {isExpanded ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-[#0b4b75] shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                )}
+              </button>
+              <span className="text-xs font-mono text-slate-600">
+                ({unit.acronym})
               </span>
-            )}
-            {unit.unitType === 'Sede' && isMultiUnit && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 bg-slate-100 px-2 py-0.5 rounded">
-                Sede · {totalLinked} unidades ligadas
-              </span>
+              {unit.unitType === 'Polo / Delegação' && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-900 bg-blue-50 px-2 py-0.5 rounded">
+                  <GitBranch className="w-3 h-3 shrink-0" />
+                  {unit.unitLabel}
+                </span>
+              )}
+              {unit.unitType === 'Sede' && isMultiUnit && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 bg-slate-100 px-2 py-0.5 rounded">
+                  Sede · {totalLinked} unidades ligadas
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+              <span>{unit.category}</span>
+              <span>·</span>
+              <span>{unit.legalNature}</span>
+              {unit.unitType === 'Sede' && !isMultiUnit && (
+                <>
+                  <span>·</span>
+                  <span>Unidade única</span>
+                </>
+              )}
+              {matchedUniv && (
+                <>
+                  <span>·</span>
+                  <span className="text-[#0b4b75] font-medium">
+                    {matchedUniv.faculties.length} faculdade(s) ·{' '}
+                    {matchedUniv.faculties.reduce((acc, f) => acc + f.courses.length, 0)} curso(s)
+                  </span>
+                </>
+              )}
+            </div>
+
+            {unit.verificationNote && (
+              <p className="text-[11px] text-amber-800 flex items-start gap-1.5 pt-0.5">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                <span>{unit.verificationNote}</span>
+              </p>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
-            <span>{unit.category}</span>
-            <span>·</span>
-            <span>{unit.legalNature}</span>
-            {unit.unitType === 'Sede' && !isMultiUnit && (
-              <>
-                <span>·</span>
-                <span>Unidade única</span>
-              </>
-            )}
-          </div>
-
-          {unit.verificationNote && (
-            <p className="text-[11px] text-amber-800 flex items-start gap-1.5 pt-0.5">
-              <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-              <span>{unit.verificationNote}</span>
-            </p>
+          {onUseInRegistration && (
+            <button
+              type="button"
+              onClick={() => onUseInRegistration(unit)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-blue-900 bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              <span>Usar no Cadastro</span>
+            </button>
           )}
         </div>
 
-        {onUseInRegistration && (
-          <button
-            type="button"
-            onClick={() => onUseInRegistration(unit)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-blue-900 bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start"
-          >
-            <PlusCircle className="w-3.5 h-3.5" />
-            <span>Usar no Cadastro</span>
-          </button>
-        )}
+        {isExpanded && renderFacultiesAndCoursesDrawer(matchedUniv, unit.institutionName)}
       </div>
     );
   };
@@ -553,57 +672,79 @@ export function MozambiqueIesDirectoryPanel({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {canonicalGroups.map(({ canonical, units, totalRegisteredUnits }) => (
-            <article
-              key={canonical.canonicalId}
-              className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 shadow-xs"
-            >
-              <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-bold text-slate-900">
-                      {canonical.name}
-                    </h3>
-                    <span className="text-xs font-mono text-slate-600">
-                      ({canonical.acronym})
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    {canonical.category} · {canonical.legalNature} · Sede: {canonical.headquartersDistrictLabel}, {canonical.headquartersProvinceName}
-                  </p>
-                </div>
-                <span className="text-[11px] font-mono font-semibold text-blue-900 bg-blue-50 px-2 py-0.5 rounded shrink-0">
-                  {totalRegisteredUnits} {totalRegisteredUnits === 1 ? 'unidade' : 'unidades'}
-                </span>
-              </div>
-
-              <div className="space-y-1.5">
-                {units.map((u) => (
-                  <div
-                    key={u.id}
-                    className="flex items-center justify-between gap-2 text-xs bg-slate-50 border border-slate-100 rounded-lg px-3 py-2"
-                  >
-                    <div className="min-w-0">
-                      <span className="font-medium text-slate-800">
-                        {u.districtName}
+          {canonicalGroups.map(({ canonical, units, totalRegisteredUnits }) => {
+            const expandKey = `canon_${canonical.canonicalId}`;
+            const isExpanded = expandedKeys.has(expandKey);
+            const matchedUniv = findCatalogUniversity(
+              canonical.catalogUniversityId,
+              canonical.acronym,
+              canonical.name
+            );
+            return (
+              <article
+                key={canonical.canonicalId}
+                className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 shadow-xs"
+              >
+                <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleExpandInstitution(expandKey)}
+                        aria-expanded={isExpanded}
+                        title="Clique para ver as faculdades e cursos desta instituição"
+                        className="inline-flex items-center gap-1 text-left text-sm font-bold text-blue-950 hover:text-[#0b4b75] hover:underline cursor-pointer"
+                      >
+                        <span>{canonical.name}</span>
+                        {isExpanded ? (
+                          <ChevronUp className="w-3.5 h-3.5 text-[#0b4b75] shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        )}
+                      </button>
+                      <span className="text-xs font-mono text-slate-600">
+                        ({canonical.acronym})
                       </span>
-                      <span className="text-slate-500"> — {u.provinceName}</span>
                     </div>
-                    <span className="text-[11px] font-medium text-slate-600 shrink-0">
-                      {u.unitType === 'Sede' ? 'Sede' : u.unitLabel}
-                    </span>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {canonical.category} · {canonical.legalNature} · Sede: {canonical.headquartersDistrictLabel}, {canonical.headquartersProvinceName}
+                    </p>
                   </div>
-                ))}
-              </div>
+                  <span className="text-[11px] font-mono font-semibold text-blue-900 bg-blue-50 px-2 py-0.5 rounded shrink-0">
+                    {totalRegisteredUnits} {totalRegisteredUnits === 1 ? 'unidade' : 'unidades'}
+                  </span>
+                </div>
 
-              {canonical.notes && (
-                <p className="text-[11px] text-amber-800 flex items-start gap-1.5">
-                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
-                  <span>{canonical.notes}</span>
-                </p>
-              )}
-            </article>
-          ))}
+                {isExpanded && renderFacultiesAndCoursesDrawer(matchedUniv, canonical.name)}
+
+                <div className="space-y-1.5">
+                  {units.map((u) => (
+                    <div
+                      key={u.id}
+                      className="flex items-center justify-between gap-2 text-xs bg-slate-50 border border-slate-100 rounded-lg px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-medium text-slate-800">
+                          {u.districtName}
+                        </span>
+                        <span className="text-slate-500"> — {u.provinceName}</span>
+                      </div>
+                      <span className="text-[11px] font-medium text-slate-600 shrink-0">
+                        {u.unitType === 'Sede' ? 'Sede' : u.unitLabel}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {canonical.notes && (
+                  <p className="text-[11px] text-amber-800 flex items-start gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <span>{canonical.notes}</span>
+                  </p>
+                )}
+              </article>
+            );
+          })}
         </div>
       )}
 

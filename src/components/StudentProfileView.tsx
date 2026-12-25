@@ -1089,7 +1089,7 @@ export function StudentProfileView({ onNavigate }: { onNavigate: (view: AppView)
                           const isConfirmed = sem.status === 'validated';
                           const uploadedDate = sem.enrollmentProof?.uploadedAt
                             ? new Date(sem.enrollmentProof.uploadedAt).toLocaleDateString('pt-MZ')
-                            : sem.academicYear === '2026' ? '29/07/2026' : sem.academicYear === '2025' ? '01/10/2025' : '13/05/2024';
+                            : '---';
                           const entity = sem.enrollmentSlip?.tuitionInstallments[0]?.entity || '---';
                           const ref = sem.enrollmentSlip?.tuitionInstallments[0]?.reference || sem.enrollmentSlip?.inscriptionNumber || '---';
                           const amount = sem.enrollmentSlip?.tuitionInstallments[0]?.amount ? `${sem.enrollmentSlip.tuitionInstallments[0].amount}` : '---';

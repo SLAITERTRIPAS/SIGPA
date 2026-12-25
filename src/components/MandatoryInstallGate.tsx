@@ -89,7 +89,7 @@ export const MandatoryInstallGate: React.FC<MandatoryInstallGateProps> = ({
           <div className="bg-[#0b4b75] text-white px-6 py-4 flex items-center gap-3.5">
             <div className="w-14 h-14 rounded-xl bg-white border border-white/40 p-1 flex items-center justify-center shrink-0 shadow-xs overflow-hidden">
               <img
-                src="/assets/aistudio/image_c8e2a82d.png"
+                src="/assets/aistudio/SIGPA_517fff9d.png"
                 alt="Ícone SIGPA"
                 className="w-full h-full object-contain"
               />
@@ -255,7 +255,7 @@ export const MandatoryInstallGate: React.FC<MandatoryInstallGateProps> = ({
           </div>
 
           <div className="bg-[#f3f3f3] border-t border-[#e0e0e0] px-6 py-3 text-center text-[11px] text-slate-500">
-            SIGPA · Sistema Inteligente de Gestão do Percurso Académico
+            SIGPA · Sistema de Gestão do Percurso Académico
           </div>
         </div>
       </div>

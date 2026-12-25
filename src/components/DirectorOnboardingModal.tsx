@@ -33,19 +33,11 @@ export function DirectorOnboardingModal({
   const [password, setPassword] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [department, setDepartment] = useState('Departamento de Ciências Tecnológicas');
-  const [universityName, setUniversityName] = useState(
-    courseManagement.universityName || 'Universidade Púnguè — Extensão de Tete'
-  );
-  const [universityAcronym, setUniversityAcronym] = useState(
-    courseManagement.universityAcronym || 'UniPúnguè-Tete'
-  );
-  const [facultyName, setFacultyName] = useState(
-    courseManagement.facultyName || 'Faculdade de Ciências e Tecnologias'
-  );
-  const [courseName, setCourseName] = useState(
-    courseManagement.courseName || 'Engenharia Informática'
-  );
+  const [department, setDepartment] = useState('');
+  const [universityName, setUniversityName] = useState(courseManagement.universityName || '');
+  const [universityAcronym, setUniversityAcronym] = useState(courseManagement.universityAcronym || '');
+  const [facultyName, setFacultyName] = useState(courseManagement.facultyName || '');
+  const [courseName, setCourseName] = useState(courseManagement.courseName || '');
   const [academicDegree, setAcademicDegree] = useState('Licenciatura');
 
   const [error, setError] = useState<string | null>(null);
@@ -172,47 +164,51 @@ export function DirectorOnboardingModal({
               <KeyRound className="w-3.5 h-3.5 text-amber-600" />
               <span>Diretores de Curso Registados ({registeredDirectors.length})</span>
             </h3>
-            <div className="border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
-                    <th className="py-2.5 px-3">NUIT (Login)</th>
-                    <th className="py-2.5 px-3">Senha</th>
-                    <th className="py-2.5 px-3">Nome / Título</th>
-                    <th className="py-2.5 px-3">Curso</th>
-                    <th className="py-2.5 px-3">E-mail</th>
-                    <th className="py-2.5 px-3 text-right">Acções</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {registeredDirectors.map((dir) => (
-                    <tr key={dir.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 px-3 font-mono font-bold text-blue-900 whitespace-nowrap">
-                        {dir.nuit || '—'}
-                      </td>
-                      <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
-                        {dir.password || 'admin'}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <p className="font-semibold text-slate-900">{dir.fullName}</p>
-                        <p className="text-[11px] text-slate-500">{dir.title}</p>
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-700">{dir.courseName}</td>
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">{dir.email}</td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (dir.nuit) {
-                              await loginAsDirector(dir.nuit, dir.password);
-                              onClose();
-                            }
-                          }}
-                          className="px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-lg mr-1.5 cursor-pointer"
-                        >
-                          Entrar
-                        </button>
-                        {registeredDirectors.length > 1 && (
+            {registeredDirectors.length === 0 ? (
+              <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-xl">
+                Nenhum diretor de curso registado no sistema. Utilize o formulário abaixo para registar um diretor.
+              </p>
+            ) : (
+              <div className="border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                      <th className="py-2.5 px-3">NUIT (Login)</th>
+                      <th className="py-2.5 px-3">Senha</th>
+                      <th className="py-2.5 px-3">Nome / Título</th>
+                      <th className="py-2.5 px-3">Curso</th>
+                      <th className="py-2.5 px-3">E-mail</th>
+                      <th className="py-2.5 px-3 text-right">Acções</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {registeredDirectors.map((dir) => (
+                      <tr key={dir.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-3 font-mono font-bold text-blue-900 whitespace-nowrap">
+                          {dir.nuit || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-slate-700 whitespace-nowrap">
+                          {dir.password || 'admin'}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <p className="font-semibold text-slate-900">{dir.fullName}</p>
+                          <p className="text-[11px] text-slate-500">{dir.title}</p>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-700">{dir.courseName}</td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">{dir.email}</td>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (dir.nuit) {
+                                await loginAsDirector(dir.nuit, dir.password);
+                                onClose();
+                              }
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 rounded-lg mr-1.5 cursor-pointer"
+                          >
+                            Entrar
+                          </button>
                           <button
                             type="button"
                             onClick={() => deleteDirectorByAdmin(dir.id)}
@@ -221,13 +217,13 @@ export function DirectorOnboardingModal({
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           {/* Formulário de Novo Registo de Diretor */}

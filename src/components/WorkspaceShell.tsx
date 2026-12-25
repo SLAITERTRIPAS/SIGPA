@@ -243,15 +243,25 @@ export function WorkspaceShell() {
         </nav>
 
         <div className="p-4 border-t border-slate-800">
-          <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              handleSelect('student_profile');
+              setStudentActiveMenu('dados');
+            }}
+            title="Clique para ver e editar os dados pessoais do estudante"
+            className="w-full flex items-center gap-2.5 text-left p-1.5 rounded-lg hover:bg-slate-800/60 transition-colors cursor-pointer group"
+          >
             <InstitutionLogo size="xs" shape="circle" />
             <div className="min-w-0">
-              <p className="text-xs font-medium text-white truncate">{profile.fullName}</p>
+              <p className="text-xs font-medium text-white group-hover:text-amber-300 transition-colors truncate">
+                {profile.fullName}
+              </p>
               <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
                 {profile.universityAcronym} · {profile.studentNumber}
               </p>
             </div>
-          </div>
+          </button>
           <button
             type="button"
             onClick={logout}
