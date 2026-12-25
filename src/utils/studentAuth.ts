@@ -261,6 +261,83 @@ export function removeStudentCredential(studentNumber: string): void {
 }
 
 /**
+ * Removes only the matching student credentials from this device registry.
+ */
+export function removeStudentCredentialsMatching(
+  targets: Array<{ uid?: string; studentNumber?: string; email?: string }>
+): number {
+  if (targets.length === 0) return 0;
+  try {
+    const uidSet = new Set(targets.map((t) => (t.uid || '').trim()).filter(Boolean));
+    const codeSet = new Set(
+      targets.map((t) => normalizeCompactCode(t.studentNumber || '')).filter(Boolean)
+    );
+    const emailSet = new Set(
+      targets.map((t) => (t.email || '').trim().toLowerCase()).filter(Boolean)
+    );
+
+    const registry = listRegisteredStudents();
+    const kept: StudentCredentialRecord[] = [];
+    let removed = 0;
+
+    for (const r of registry) {
+      const rUid = (r.uid || '').trim();
+      const rCode = normalizeCompactCode(r.studentNumber || '');
+      const rEmail = (r.email || '').trim().toLowerCase();
+      const match =
+        (rUid && uidSet.has(rUid)) ||
+        (rCode && codeSet.has(rCode)) ||
+        (rEmail && emailSet.has(rEmail));
+      if (match) {
+        removed += 1;
+      } else {
+        kept.push(r);
+      }
+    }
+
+    if (removed > 0) {
+      localStorage.setItem(REGISTRY_STORAGE_KEY, JSON.stringify(kept));
+    }
+
+    const lastCode = localStorage.getItem(LAST_STUDENT_CODE_KEY);
+    if (lastCode && codeSet.has(normalizeCompactCode(lastCode))) {
+      localStorage.removeItem(LAST_STUDENT_CODE_KEY);
+      removed += 1;
+    }
+
+    return removed;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Clears all student credential records and session flags from this device.
+ * Does NOT affect administrator, director, lecturer, or institutional records.
+ */
+export function clearAllStudentCredentials(): number {
+  let cleared = 0;
+  try {
+    const registryCount = listRegisteredStudents().length;
+    if (localStorage.getItem(REGISTRY_STORAGE_KEY) !== null) {
+      localStorage.removeItem(REGISTRY_STORAGE_KEY);
+      cleared += Math.max(registryCount, 1);
+    }
+    if (localStorage.getItem(LAST_STUDENT_CODE_KEY) !== null) {
+      localStorage.removeItem(LAST_STUDENT_CODE_KEY);
+      cleared += 1;
+    }
+    if (sessionStorage.getItem(SESSION_CONFIRMED_KEY) !== null) {
+      sessionStorage.removeItem(SESSION_CONFIRMED_KEY);
+      cleared += 1;
+    }
+  } catch {
+    // ignore
+  }
+  return cleared;
+}
+
+/**
  * Tracks if credentials have been verified for the current active tab session.
  */
 export function setActiveSessionConfirmed(confirmed: boolean): void {

@@ -201,6 +201,114 @@ export function updateLocalWorkspacePasswordHash(studentNumber: string, password
   }
 }
 
+export function clearAllLocalStudentWorkspaces(): number {
+  let cleared = 0;
+  const studentPrefixes = [
+    WORKSPACE_PREFIX,
+    'pa_lecturer_evals_',
+    'sigpa_local_chat_v1_',
+  ];
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (studentPrefixes.some((prefix) => key.startsWith(prefix))) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((key) => {
+      localStorage.removeItem(key);
+      cleared += 1;
+    });
+    if (localStorage.getItem(ACTIVE_LOCAL_UID_KEY) !== null) {
+      localStorage.removeItem(ACTIVE_LOCAL_UID_KEY);
+      cleared += 1;
+    }
+    if (sessionStorage.getItem(ACTIVE_LOCAL_UID_KEY) !== null) {
+      sessionStorage.removeItem(ACTIVE_LOCAL_UID_KEY);
+      cleared += 1;
+    }
+  } catch {
+    // ignore
+  }
+  return cleared;
+}
+
+export function clearLocalWorkspacesForStudents(
+  targets: Array<{ uid?: string; studentNumber?: string; email?: string }>
+): { cleared: number; removedUids: string[] } {
+  if (targets.length === 0) return { cleared: 0, removedUids: [] };
+  let cleared = 0;
+  const uidSet = new Set<string>();
+  const codeSet = new Set<string>();
+  const emailSet = new Set<string>();
+
+  for (const t of targets) {
+    if (t.uid?.trim()) uidSet.add(t.uid.trim());
+    const compact = (t.studentNumber || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (compact) {
+      codeSet.add(compact);
+      uidSet.add(makeLocalStudentUid(t.studentNumber || ''));
+    }
+    if (t.email?.trim()) emailSet.add(t.email.trim().toLowerCase());
+  }
+
+  const matchedUids = new Set<string>(uidSet);
+  try {
+    // Match workspaces by UID, studentNumber, or email
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (key.startsWith(WORKSPACE_PREFIX)) {
+        const wsUid = key.slice(WORKSPACE_PREFIX.length);
+        let shouldRemove = uidSet.has(wsUid);
+        if (!shouldRemove) {
+          const ws = loadLocalWorkspace(wsUid);
+          const pCode = (ws?.profile?.studentNumber || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+          const pEmail = (ws?.profile?.email || '').trim().toLowerCase();
+          if ((pCode && codeSet.has(pCode)) || (pEmail && emailSet.has(pEmail))) {
+            shouldRemove = true;
+          }
+        }
+        if (shouldRemove) {
+          matchedUids.add(wsUid);
+          keysToRemove.push(key);
+        }
+      }
+    }
+
+    // Also remove lecturer evaluation caches for those exact student UIDs (NEVER touch Memória Descritiva!)
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (key.startsWith('pa_lecturer_evals_')) {
+        const evalUid = key.slice('pa_lecturer_evals_'.length);
+        if (matchedUids.has(evalUid)) {
+          keysToRemove.push(key);
+        }
+      }
+    }
+
+    Array.from(new Set(keysToRemove)).forEach((key) => {
+      localStorage.removeItem(key);
+      cleared += 1;
+    });
+
+    const activeLocalUid = localStorage.getItem(ACTIVE_LOCAL_UID_KEY) || sessionStorage.getItem(ACTIVE_LOCAL_UID_KEY);
+    if (activeLocalUid && matchedUids.has(activeLocalUid)) {
+      localStorage.removeItem(ACTIVE_LOCAL_UID_KEY);
+      sessionStorage.removeItem(ACTIVE_LOCAL_UID_KEY);
+      cleared += 1;
+    }
+  } catch {
+    // ignore
+  }
+
+  return { cleared, removedUids: Array.from(matchedUids) };
+}
+
 export function loadCustomUniversitiesLocal(): CatalogUniversity[] {
   try {
     const raw = localStorage.getItem(CUSTOM_UNIVS_KEY);

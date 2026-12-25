@@ -589,8 +589,8 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
 
     match /students/{studentId} {
-      allow get: if isValidId(studentId) && isOwner(studentId);
-      allow list: if false; // Never allow listing all students (PII isolation)
+      allow get: if isValidId(studentId) && (isOwner(studentId) || isSystemAdmin());
+      allow list: if isSystemAdmin(); // Only verified system admin may list students (PII isolation)
       allow create: if isValidId(studentId) &&
         isOwner(studentId) &&
         isValidStudentProfile(incoming(), studentId) &&
@@ -615,11 +615,11 @@ service cloud.firestore {
             'curriculumLoaded', 'currentSemester', 'courseCompleted'
           ])
         );
-      allow delete: if false;
+      allow delete: if isValidId(studentId) && isSystemAdmin();
 
       match /curriculumCourses/{courseId} {
-        allow get: if isValidId(studentId) && isValidId(courseId) && isOwner(studentId);
-        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(studentId) && isValidId(courseId) && (isOwner(studentId) || isSystemAdmin());
+        allow list: if isValidId(studentId) && ((isOwner(studentId) && resource.data.uid == request.auth.uid) || isSystemAdmin());
         allow create: if isValidId(studentId) && isValidId(courseId) &&
           isOwner(studentId) &&
           isValidCurriculumCourse(incoming(), studentId) &&
@@ -635,12 +635,12 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'code', 'name', 'semesterNumber', 'credits', 'workloadHours', 'courseType', 'prerequisites', 'updatedAt'
           ]);
-        allow delete: if isValidId(studentId) && isValidId(courseId) && isOwner(studentId);
+        allow delete: if isValidId(studentId) && isValidId(courseId) && (isOwner(studentId) || isSystemAdmin());
       }
 
       match /semesters/{semesterId} {
-        allow get: if isValidId(studentId) && isValidId(semesterId) && isOwner(studentId);
-        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(studentId) && isValidId(semesterId) && (isOwner(studentId) || isSystemAdmin());
+        allow list: if isValidId(studentId) && ((isOwner(studentId) && resource.data.uid == request.auth.uid) || isSystemAdmin());
         allow create: if isValidId(studentId) && isValidId(semesterId) &&
           isOwner(studentId) &&
           isValidSemesterRecord(incoming(), studentId) &&
@@ -723,12 +723,12 @@ service cloud.firestore {
               ])
             )
           );
-        allow delete: if false; // Semesters cannot be deleted once created
+        allow delete: if isValidId(studentId) && isValidId(semesterId) && isSystemAdmin(); // Only system admin purge may delete semesters
       }
 
       match /semesterSubjects/{subjectId} {
-        allow get: if isValidId(studentId) && isValidId(subjectId) && isOwner(studentId);
-        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(studentId) && isValidId(subjectId) && (isOwner(studentId) || isSystemAdmin());
+        allow list: if isValidId(studentId) && ((isOwner(studentId) && resource.data.uid == request.auth.uid) || isSystemAdmin());
         allow create: if isValidId(studentId) && isValidId(subjectId) &&
           isOwner(studentId) &&
           isValidSemesterSubject(incoming(), studentId) &&
@@ -782,64 +782,68 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly(['isLocked', 'updatedAt'])
             )
           );
-        allow delete: if false; // Subjects are part of semester record
+        allow delete: if isValidId(studentId) && isValidId(subjectId) && isSystemAdmin(); // Only system admin purge may delete subjects
       }
 
       match /academicHistory/{historyId} {
-        allow get: if isValidId(studentId) && isValidId(historyId) && isOwner(studentId);
-        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(studentId) && isValidId(historyId) && (isOwner(studentId) || isSystemAdmin());
+        allow list: if isValidId(studentId) && ((isOwner(studentId) && resource.data.uid == request.auth.uid) || isSystemAdmin());
         allow create: if isValidId(studentId) && isValidId(historyId) &&
           isOwner(studentId) &&
           isValidAcademicHistoryEntry(incoming(), studentId) &&
           incoming().recordedAt is timestamp &&
           studentExists(studentId);
-        // RG16: Permanent and auditable - never update or delete
-        allow update, delete: if false;
+        // RG16: Immutable for students; only system admin purge may delete
+        allow update: if false;
+        allow delete: if isValidId(studentId) && isValidId(historyId) && isSystemAdmin();
       }
 
       match /auditLogs/{logId} {
-        allow get: if isValidId(studentId) && isValidId(logId) && isOwner(studentId);
-        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(studentId) && isValidId(logId) && (isOwner(studentId) || isSystemAdmin());
+        allow list: if isValidId(studentId) && ((isOwner(studentId) && resource.data.uid == request.auth.uid) || isSystemAdmin());
         allow create: if isValidId(studentId) && isValidId(logId) &&
           isOwner(studentId) &&
           isValidAuditLogEntry(incoming(), studentId) &&
           incoming().createdAt is timestamp &&
           studentExists(studentId);
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isValidId(studentId) && isValidId(logId) && isSystemAdmin();
       }
 
       match /uploadedDocuments/{docId} {
-        allow get: if isValidId(studentId) && isValidId(docId) && isOwner(studentId);
-        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(studentId) && isValidId(docId) && (isOwner(studentId) || isSystemAdmin());
+        allow list: if isValidId(studentId) && ((isOwner(studentId) && resource.data.uid == request.auth.uid) || isSystemAdmin());
         allow create: if isValidId(studentId) && isValidId(docId) &&
           isOwner(studentId) &&
           isValidUploadedDocument(incoming(), studentId) &&
           incoming().createdAt is timestamp &&
           studentExists(studentId);
-        // Permanent archive: never overwrite or delete uploaded document records
-        allow update, delete: if false;
+        // Immutable for students; only system admin purge may delete
+        allow update: if false;
+        allow delete: if isValidId(studentId) && isValidId(docId) && isSystemAdmin();
       }
 
       match /lecturerEvaluations/{subjectId} {
-        allow get: if isValidId(studentId) && isValidId(subjectId) && isOwner(studentId);
-        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(studentId) && isValidId(subjectId) && (isOwner(studentId) || isSystemAdmin());
+        allow list: if isValidId(studentId) && ((isOwner(studentId) && resource.data.uid == request.auth.uid) || isSystemAdmin());
         allow create, update: if isValidId(studentId) && isValidId(subjectId) &&
           isOwner(studentId) &&
           isValidLecturerEvaluation(incoming(), studentId, subjectId) &&
           incoming().updatedAt == request.time &&
           studentExists(studentId);
-        allow delete: if isValidId(studentId) && isValidId(subjectId) && isOwner(studentId);
+        allow delete: if isValidId(studentId) && isValidId(subjectId) && isSystemAdmin();
       }
 
       match /memoriaMetadata/{docId} {
-        allow get: if isValidId(studentId) && isValidId(docId) && isOwner(studentId);
-        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(studentId) && isValidId(docId) && (isOwner(studentId) || isSystemAdmin());
+        allow list: if isValidId(studentId) && ((isOwner(studentId) && resource.data.uid == request.auth.uid) || isSystemAdmin());
         allow create, update: if isValidId(studentId) && isValidId(docId) &&
           isOwner(studentId) &&
           isValidMemoriaMetadata(incoming(), studentId) &&
           incoming().updatedAt == request.time &&
           studentExists(studentId);
-        allow delete: if isValidId(studentId) && isValidId(docId) && isOwner(studentId);
+        // Memória Descritiva must remain in the system
+        allow delete: if false;
       }
     }
 
@@ -891,11 +895,15 @@ service cloud.firestore {
     // Course Chat & SMS Interaction (Students & Lecturers of the same Course)
     // -------------------------------------------------------------------------
     match /courseChats/{roomId} {
-      allow get: if isValidId(roomId) &&
-        isVerified() &&
-        studentExists(request.auth.uid) &&
-        (resource == null || existing().courseName == get(/databases/$(database)/documents/students/$(request.auth.uid)).data.courseName);
-      allow list: if false;
+      allow get: if isValidId(roomId) && (
+        isSystemAdmin() ||
+        (
+          isVerified() &&
+          studentExists(request.auth.uid) &&
+          (resource == null || existing().courseName == get(/databases/$(database)/documents/students/$(request.auth.uid)).data.courseName)
+        )
+      );
+      allow list: if isSystemAdmin();
       allow create: if isValidId(roomId) &&
         isVerified() &&
         studentExists(request.auth.uid) &&
@@ -918,19 +926,26 @@ service cloud.firestore {
         incoming().updatedAt is timestamp &&
         incoming().lastMessageAt is timestamp &&
         incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageAt', 'updatedAt']);
-      allow delete: if false;
+      allow delete: if isValidId(roomId) && isSystemAdmin();
 
       match /messages/{messageId} {
-        allow get: if isValidId(roomId) &&
-          isValidId(messageId) &&
-          isVerified() &&
-          studentExists(request.auth.uid) &&
-          existing().roomId == roomId &&
-          existing().courseName == get(/databases/$(database)/documents/students/$(request.auth.uid)).data.courseName;
-        allow list: if isValidId(roomId) &&
-          isVerified() &&
-          studentExists(request.auth.uid) &&
-          get(/databases/$(database)/documents/courseChats/$(roomId)).data.courseName == get(/databases/$(database)/documents/students/$(request.auth.uid)).data.courseName;
+        allow get: if isValidId(roomId) && isValidId(messageId) && (
+          isSystemAdmin() ||
+          (
+            isVerified() &&
+            studentExists(request.auth.uid) &&
+            existing().roomId == roomId &&
+            existing().courseName == get(/databases/$(database)/documents/students/$(request.auth.uid)).data.courseName
+          )
+        );
+        allow list: if isValidId(roomId) && (
+          isSystemAdmin() ||
+          (
+            isVerified() &&
+            studentExists(request.auth.uid) &&
+            get(/databases/$(database)/documents/courseChats/$(roomId)).data.courseName == get(/databases/$(database)/documents/students/$(request.auth.uid)).data.courseName
+          )
+        );
         allow create: if isValidId(roomId) &&
           isValidId(messageId) &&
           isVerified() &&
@@ -940,10 +955,10 @@ service cloud.firestore {
           incoming().createdAt is timestamp &&
           existsAfter(/databases/$(database)/documents/courseChats/$(roomId));
         allow update: if false;
-        allow delete: if isValidId(roomId) &&
-          isValidId(messageId) &&
-          isVerified() &&
-          existing().uid == request.auth.uid;
+        allow delete: if isValidId(roomId) && isValidId(messageId) && (
+          isSystemAdmin() ||
+          (isVerified() && existing().uid == request.auth.uid)
+        );
       }
     }
 
@@ -953,7 +968,7 @@ service cloud.firestore {
     match /studentAuthIndex/{tokenId} {
       // Only a caller who already possesses BOTH the exact identifier and password can compute the 64-hex SHA-256 tokenId
       allow get: if isValidSha256Token(tokenId);
-      allow list: if false; // Never allow listing or enumeration
+      allow list: if isSystemAdmin(); // Only verified system admin purge may list auth index entries
       allow create: if isValidSha256Token(tokenId) &&
         isSignedIn() &&
         isValidStudentAuthIndex(incoming()) &&
@@ -969,9 +984,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'studentNumber', 'loginEmail', 'authProvider', 'courseName', 'universityAcronym', 'updatedAt'
         ]);
-      allow delete: if isValidSha256Token(tokenId) &&
-        isSignedIn() &&
-        existing().ownerUid == request.auth.uid;
+      allow delete: if isValidSha256Token(tokenId) && isSystemAdmin();
     }
 
     // -------------------------------------------------------------------------

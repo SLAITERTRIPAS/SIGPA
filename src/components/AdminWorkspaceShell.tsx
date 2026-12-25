@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   BookOpen,
   Building2,
@@ -13,9 +14,11 @@ import {
   GraduationCap,
   KeyRound,
   Layers,
+  Loader2,
   LogOut,
   Plus,
   Printer,
+  RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
@@ -23,7 +26,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { useAcademic } from '../context/AcademicContext';
+import { AdminStudentSummary, useAcademic } from '../context/AcademicContext';
 import { SYSTEM_ADMIN_PROFILE } from '../data/defaultDirectorData';
 import { CURRICULUM_TEMPLATES } from '../data/institutionsCatalog';
 import { MOZAMBIQUE_IES_CANONICAL } from '../data/mozambiqueIesDirectory';
@@ -64,8 +67,11 @@ export function AdminWorkspaceShell() {
     logoutAdmin,
     dbConnected,
     dbSyncing,
+    isSystemOwnerConnected,
     signInWithGoogle,
     syncAllDataToFirestore,
+    listAllStudentsForAdmin,
+    deleteSelectedStudents,
   } = useAcademic();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('admin_reports');
@@ -76,9 +82,131 @@ export function AdminWorkspaceShell() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Selectable student management state (Firestore + local)
+  const [studentsList, setStudentsList] = useState<AdminStudentSummary[]>([]);
+  const [loadingStudents, setLoadingStudents] = useState(false);
+  const [studentsCloudLoaded, setStudentsCloudLoaded] = useState(false);
+  const [studentsCloudError, setStudentsCloudError] = useState<string | null>(null);
+  const [studentSearch, setStudentSearch] = useState('');
+  const [selectedStudentKeys, setSelectedStudentKeys] = useState<Set<string>>(() => new Set());
+  const [pendingDeleteTargets, setPendingDeleteTargets] = useState<AdminStudentSummary[] | null>(null);
+  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
+  const [studentActionNotice, setStudentActionNotice] = useState<string | null>(null);
+  const [studentActionError, setStudentActionError] = useState<string | null>(null);
+  const [isDeletingStudents, setIsDeletingStudents] = useState(false);
+  const [studentsRefreshNonce, setStudentsRefreshNonce] = useState(0);
+
+  const isCloudStudentTarget = (t: AdminStudentSummary) =>
+    t.source === 'cloud' || t.source === 'both' || Boolean(t.cloudUid);
+
   const clearBanners = () => {
     setNotice(null);
     setError(null);
+    setStudentActionNotice(null);
+    setStudentActionError(null);
+    setDeleteModalError(null);
+  };
+
+  React.useEffect(() => {
+    let active = true;
+    const loadStudents = async () => {
+      setLoadingStudents(true);
+      const res = await listAllStudentsForAdmin();
+      if (!active) return;
+      setStudentsList(res.students);
+      setStudentsCloudLoaded(res.firestoreConnected);
+      setStudentsCloudError(res.cloudError || null);
+      setSelectedStudentKeys((prev) => {
+        const validKeys = new Set(res.students.map((s) => s.uid));
+        const next = new Set<string>();
+        prev.forEach((k) => {
+          if (validKeys.has(k)) next.add(k);
+        });
+        return next;
+      });
+      setLoadingStudents(false);
+    };
+    loadStudents().catch(() => {
+      if (active) setLoadingStudents(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [listAllStudentsForAdmin, isSystemOwnerConnected, studentsRefreshNonce]);
+
+  const filteredStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return studentsList;
+    return studentsList.filter(
+      (s) =>
+        s.fullName.toLowerCase().includes(q) ||
+        s.studentNumber.toLowerCase().includes(q) ||
+        s.email.toLowerCase().includes(q) ||
+        s.courseName.toLowerCase().includes(q) ||
+        s.universityAcronym.toLowerCase().includes(q)
+    );
+  }, [studentsList, studentSearch]);
+
+  const selectedStudents = useMemo(
+    () => studentsList.filter((s) => selectedStudentKeys.has(s.uid)),
+    [studentsList, selectedStudentKeys]
+  );
+
+  const allFilteredSelected =
+    filteredStudents.length > 0 && filteredStudents.every((s) => selectedStudentKeys.has(s.uid));
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedStudentKeys((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        filteredStudents.forEach((s) => next.delete(s.uid));
+      } else {
+        filteredStudents.forEach((s) => next.add(s.uid));
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectStudent = (uid: string) => {
+    setSelectedStudentKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(uid)) next.delete(uid);
+      else next.add(uid);
+      return next;
+    });
+  };
+
+  const handleConfirmDeleteSelectedStudents = async () => {
+    if (!pendingDeleteTargets || pendingDeleteTargets.length === 0) return;
+    setDeleteModalError(null);
+    setStudentActionNotice(null);
+    setStudentActionError(null);
+    setIsDeletingStudents(true);
+    try {
+      const targetsToRemove = [...pendingDeleteTargets];
+      const deletedUids = new Set(targetsToRemove.map((t) => t.uid));
+      const result = await deleteSelectedStudents(targetsToRemove);
+      setStudentsList((prev) => prev.filter((s) => !deletedUids.has(s.uid)));
+      setSelectedStudentKeys((prev) => {
+        const next = new Set(prev);
+        deletedUids.forEach((id) => next.delete(id));
+        return next;
+      });
+      setPendingDeleteTargets(null);
+      setStudentsRefreshNonce((prev) => prev + 1);
+      const msg = result.firestoreConnected
+        ? `${result.deletedStudentsCount} estudante(s) excluído(s): ${result.firestoreDeleted} registo(s) removido(s) da base de dados e ${result.localCleared} item(ns) local(is) limpo(s). A Memória Descritiva e os dados institucionais foram mantidos.`
+        : `${result.deletedStudentsCount} estudante(s) removido(s) localmente (${result.localCleared} item(ns)). A Memória Descritiva e os dados institucionais foram mantidos.`;
+      setNotice(msg);
+      setStudentActionNotice(msg);
+    } catch (err) {
+      const errMsg = (err as Error)?.message || 'Falha ao excluir os estudantes seleccionados.';
+      setDeleteModalError(errMsg);
+      setStudentActionError(errMsg);
+      setError(errMsg);
+    } finally {
+      setIsDeletingStudents(false);
+    }
   };
 
   const ADMIN_TAB_LABELS: Record<AdminTab, string> = {
@@ -147,7 +275,10 @@ export function AdminWorkspaceShell() {
     [universities]
   );
 
-  const registeredStudents = useMemo(() => listRegisteredStudents(), []);
+  const registeredStudents = useMemo(() => {
+    void studentsRefreshNonce;
+    return listRegisteredStudents();
+  }, [studentsRefreshNonce]);
 
   const regimeBreakdown = useMemo(() => {
     const counts = { Laboral: 0, 'Pós-laboral': 0, EAD: 0 };
@@ -1203,39 +1334,193 @@ export function AdminWorkspaceShell() {
                 </div>
               </div>
 
-              {/* Estudantes Registados neste Terminal */}
+              {/* Estudantes Registados (Base de Dados + Terminal) */}
               <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-xs space-y-3">
-                <h3 className="text-sm font-bold text-slate-900">
-                  Estudantes Registados no Terminal ({registeredStudents.length})
-                </h3>
-                {registeredStudents.length === 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Estudantes Registados ({studentsList.length})
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Seleccione os estudantes a excluir. Apenas o Administrador e o proprietário do sistema ({SYSTEM_ADMIN_PROFILE.email}) podem eliminar dados da base de dados; a Memória Descritiva é mantida intacta.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 print:hidden no-print">
+                    <button
+                      type="button"
+                      onClick={() => setStudentsRefreshNonce((prev) => prev + 1)}
+                      disabled={loadingStudents}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingStudents ? 'animate-spin' : ''}`} />
+                      <span>Actualizar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearBanners();
+                        if (selectedStudents.length === 0) {
+                          setError('Seleccione pelo menos um estudante na tabela abaixo para excluir.');
+                          return;
+                        }
+                        setPendingDeleteTargets(selectedStudents);
+                      }}
+                      disabled={isDeletingStudents || selectedStudents.length === 0}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        Excluir Selecionado{selectedStudents.length > 1 ? 's' : ''} ({selectedStudents.length})
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {studentActionNotice && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-900">
+                    {studentActionNotice}
+                  </div>
+                )}
+
+                {studentActionError && (
+                  <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800">
+                    {studentActionError}
+                  </div>
+                )}
+
+                {!studentsCloudLoaded && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-amber-900">
+                      {studentsCloudError ||
+                        `Ligue a conta Google do proprietário (${SYSTEM_ADMIN_PROFILE.email}) para ver e excluir estudantes da base de dados na nuvem.`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        clearBanners();
+                        try {
+                          await signInWithGoogle();
+                          setStudentsRefreshNonce((prev) => prev + 1);
+                        } catch (err) {
+                          setError((err as Error)?.message || 'Não foi possível autenticar a conta do proprietário.');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer print:hidden no-print"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Ligar Conta do Proprietário</span>
+                    </button>
+                  </div>
+                )}
+
+                {studentsList.length > 0 && (
+                  <div className="relative max-w-sm print:hidden no-print">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={studentSearch}
+                      onChange={(e) => setStudentSearch(e.target.value)}
+                      placeholder="Pesquisar por código, nome, curso ou e-mail..."
+                      className="w-full pl-8 pr-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
+                    />
+                  </div>
+                )}
+
+                {loadingStudents ? (
+                  <div className="py-6 flex items-center justify-center gap-2 text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>A carregar lista de estudantes...</span>
+                  </div>
+                ) : filteredStudents.length === 0 ? (
                   <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-xl">
-                    Ainda não existem contas de estudante registadas neste navegador.
+                    {studentsList.length === 0
+                      ? 'Não existem contas de estudante encontradas nesta lista.'
+                      : 'Nenhum estudante corresponde à pesquisa.'}
                   </p>
                 ) : (
                   <div className="overflow-x-auto border border-slate-200 rounded-xl">
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                          <th className="py-2.5 px-3 w-10 print:hidden no-print">
+                            <input
+                              type="checkbox"
+                              checked={allFilteredSelected}
+                              onChange={toggleSelectAllFiltered}
+                              aria-label="Seleccionar todos os estudantes"
+                              className="w-4 h-4 accent-red-600 rounded cursor-pointer"
+                            />
+                          </th>
                           <th className="py-2.5 px-3">Código</th>
                           <th className="py-2.5 px-3">Nome Completo</th>
                           <th className="py-2.5 px-3">IES</th>
                           <th className="py-2.5 px-3">Curso</th>
                           <th className="py-2.5 px-3">E-mail</th>
+                          <th className="py-2.5 px-3">Origem</th>
+                          <th className="py-2.5 px-3 text-right print:hidden no-print">Acção</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {registeredStudents.map((st) => (
-                          <tr key={st.studentNumber}>
-                            <td className="py-2.5 px-3 font-mono font-bold text-[#0b4b75]">
-                              {st.studentNumber}
-                            </td>
-                            <td className="py-2.5 px-3 font-semibold text-slate-900">{st.fullName}</td>
-                            <td className="py-2.5 px-3 text-slate-700">{st.universityAcronym}</td>
-                            <td className="py-2.5 px-3 text-slate-700">{st.courseName}</td>
-                            <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">{st.email}</td>
-                          </tr>
-                        ))}
+                        {filteredStudents.map((st) => {
+                          const isChecked = selectedStudentKeys.has(st.uid);
+                          return (
+                            <tr
+                              key={st.uid}
+                              className={isChecked ? 'bg-red-50/40' : 'hover:bg-slate-50/70'}
+                            >
+                              <td className="py-2.5 px-3 print:hidden no-print">
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => toggleSelectStudent(st.uid)}
+                                  aria-label={`Seleccionar ${st.fullName}`}
+                                  className="w-4 h-4 accent-red-600 rounded cursor-pointer"
+                                />
+                              </td>
+                              <td className="py-2.5 px-3 font-mono font-bold text-[#0b4b75]">
+                                {st.studentNumber}
+                              </td>
+                              <td className="py-2.5 px-3 font-semibold text-slate-900">{st.fullName}</td>
+                              <td className="py-2.5 px-3 text-slate-700">{st.universityAcronym}</td>
+                              <td className="py-2.5 px-3 text-slate-700">{st.courseName}</td>
+                              <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">
+                                {st.email || '—'}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                    st.source === 'both'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : st.source === 'cloud'
+                                        ? 'bg-blue-100 text-blue-800'
+                                        : 'bg-slate-200 text-slate-700'
+                                  }`}
+                                >
+                                  {st.source === 'both'
+                                    ? 'BD + Local'
+                                    : st.source === 'cloud'
+                                      ? 'BD Nuvem'
+                                      : 'Local'}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right print:hidden no-print">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    clearBanners();
+                                    setPendingDeleteTargets([st]);
+                                  }}
+                                  disabled={isDeletingStudents}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 bg-white hover:bg-red-50 text-red-700 font-semibold text-[11px] cursor-pointer disabled:opacity-50"
+                                  title={`Excluir ${st.fullName}`}
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Excluir</span>
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -2311,6 +2596,131 @@ export function AdminWorkspaceShell() {
           {activeTab === 'admin_ies_directory' && <MozambiqueIesDirectoryPanel asPage />}
         </main>
       </div>
+
+      {/* Modal de confirmação para excluir estudante(s) seleccionado(s) */}
+      {pendingDeleteTargets && pendingDeleteTargets.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4 print:hidden no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-selected-students-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden">
+            <div className="bg-red-50 border-b border-red-100 px-5 py-4 flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-red-100 text-red-700 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 id="delete-selected-students-title" className="text-sm font-bold text-red-950">
+                  Tem a certeza que deseja excluir {pendingDeleteTargets.length} estudante{pendingDeleteTargets.length > 1 ? 's' : ''}?
+                </h3>
+                <p className="text-xs text-red-800 mt-1">
+                  Se confirmar, todos os dados dos estudantes abaixo serão excluídos permanentemente da base de dados.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs text-slate-700">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 max-h-36 overflow-y-auto space-y-1">
+                <p className="font-bold text-slate-900 text-[11px] uppercase tracking-wide mb-1">
+                  Estudante(s) seleccionado(s):
+                </p>
+                {pendingDeleteTargets.map((st) => (
+                  <div key={st.uid} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-800 truncate">{st.fullName}</span>
+                    <span className="font-mono text-[11px] text-[#0b4b75] shrink-0">
+                      {st.studentNumber}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="rounded-xl border border-red-200 bg-red-50/50 p-3 space-y-1">
+                <p className="font-bold text-red-900">O que será EXCLUÍDO:</p>
+                <p className="text-red-800">
+                  Perfil, matrículas, semestres, notas, históricos académicos, documentos e comprovativos, avaliações de docentes, mensagens de chat, índice de login na base de dados e registos locais.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-1">
+                <p className="font-bold text-emerald-900">O que será MANTIDO intacto:</p>
+                <p className="text-emerald-800">
+                  Memória Descritiva, restantes estudantes não seleccionados, Conta do Administrador, Diretores de Curso, Docentes, Instituições (IES), Faculdades, Cursos e Planos Curriculares.
+                </p>
+              </div>
+
+              {deleteModalError && (
+                <div className="rounded-xl border border-red-300 bg-red-50 p-3 text-red-900 font-semibold">
+                  {deleteModalError}
+                </div>
+              )}
+
+              {!isSystemOwnerConnected && pendingDeleteTargets.some(isCloudStudentTarget) && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 space-y-2">
+                  <p className="text-amber-900 font-semibold">
+                    Autenticação do proprietário necessária
+                  </p>
+                  <p className="text-amber-800">
+                    Para excluir dados na nuvem, ligue a conta Google do proprietário do sistema ({SYSTEM_ADMIN_PROFILE.email}).
+                  </p>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setDeleteModalError(null);
+                      try {
+                        await signInWithGoogle();
+                      } catch (err) {
+                        setDeleteModalError(
+                          (err as Error)?.message || 'Não foi possível ligar a conta do proprietário.'
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Ligar Conta do Proprietário</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingDeleteTargets(null);
+                  setDeleteModalError(null);
+                }}
+                disabled={isDeletingStudents}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                Não, Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteSelectedStudents}
+                disabled={
+                  isDeletingStudents ||
+                  (!isSystemOwnerConnected && pendingDeleteTargets.some(isCloudStudentTarget))
+                }
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60"
+              >
+                {isDeletingStudents ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>A excluir...</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Sim, Confirmar e Excluir</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

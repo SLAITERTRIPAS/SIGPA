@@ -120,6 +120,59 @@ export async function listArchivedFilesLocally(prefix?: string): Promise<StoredP
   }
 }
 
+export async function clearAllProofBlobsLocally(): Promise<number> {
+  try {
+    const db = await openDB();
+    const countTx = db.transaction(STORE_NAME, 'readonly');
+    const countReq = countTx.objectStore(STORE_NAME).count();
+    const count = await new Promise<number>((resolve) => {
+      countReq.onsuccess = () => resolve(Number(countReq.result) || 0);
+      countReq.onerror = () => resolve(0);
+    });
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).clear();
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    return count;
+  } catch (err) {
+    console.warn('Não foi possível limpar os ficheiros locais dos estudantes:', err);
+    return 0;
+  }
+}
+
+export async function clearProofBlobsByPrefixes(prefixes: string[]): Promise<number> {
+  const validPrefixes = prefixes.filter((p) => Boolean(p));
+  if (validPrefixes.length === 0) return 0;
+  try {
+    const db = await openDB();
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+      const req = store.getAllKeys();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+    let deleted = 0;
+    for (const key of keys) {
+      const keyStr = String(key);
+      if (validPrefixes.some((prefix) => keyStr.startsWith(prefix))) {
+        store.delete(key);
+        deleted += 1;
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    return deleted;
+  } catch (err) {
+    console.warn('Não foi possível remover os comprovativos locais do estudante:', err);
+    return 0;
+  }
+}
+
 export function inferMimeFromFileName(fileName: string, fallback = 'application/pdf'): string {
   const lower = (fileName || '').toLowerCase();
   if (lower.endsWith('.pdf')) return 'application/pdf';

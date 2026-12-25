@@ -31,13 +31,16 @@ import {
   getStudentCredential,
   hashPassword,
   isActiveSessionConfirmed,
+  listRegisteredStudents,
   normalizeCompactCode,
+  removeStudentCredentialsMatching,
   saveStudentCredential,
   setActiveSessionConfirmed,
   setLastUsedStudentNumber,
   verifyPassword,
 } from '../utils/studentAuth';
 import {
+  clearLocalWorkspacesForStudents,
   findLocalWorkspaceByIdentifier,
   findLocalWorkspaceByStudentNumber,
   getActiveLocalStudentUid,
@@ -105,7 +108,22 @@ import {
 } from '../utils/academicEngine';
 import { validateEnrollmentSlipAgainstLevel } from '../utils/enrollmentYearValidation';
 import { evaluateEnrollmentSlipWorkload } from '../utils/enrollmentSlipActivation';
-import { saveArchivedFileLocally } from '../utils/fileStorage';
+import { clearProofBlobsByPrefixes, saveArchivedFileLocally } from '../utils/fileStorage';
+
+export interface AdminStudentSummary {
+  uid: string;
+  studentNumber: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+  courseName: string;
+  universityAcronym: string;
+  currentSemester?: number;
+  source: 'cloud' | 'local' | 'both';
+  cloudUid?: string;
+  localUids: string[];
+  lastActivityAt?: string;
+}
 
 interface AcademicContextValue {
   authReady: boolean;
@@ -332,7 +350,19 @@ interface AcademicContextValue {
   getLevelPerformanceReport: (level: number) => LevelPerformanceReport;
   dbConnected: boolean;
   dbSyncing: boolean;
+  isSystemOwnerConnected: boolean;
   syncAllDataToFirestore: () => Promise<{ syncedCount: number }>;
+  listAllStudentsForAdmin: () => Promise<{
+    students: AdminStudentSummary[];
+    firestoreConnected: boolean;
+    cloudError?: string;
+  }>;
+  deleteSelectedStudents: (targets: AdminStudentSummary[]) => Promise<{
+    firestoreDeleted: number;
+    localCleared: number;
+    firestoreConnected: boolean;
+    deletedStudentsCount: number;
+  }>;
 }
 
 const AcademicContext = createContext<AcademicContextValue | null>(null);
@@ -1188,6 +1218,339 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     loadCurriculumPlansFromFirestore,
     loadInstitutionalDataFromFirestore,
   ]);
+
+  const isSystemOwnerConnected = useMemo(
+    () =>
+      Boolean(
+        firebaseUser?.email &&
+          firebaseUser.email.toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase()
+      ),
+    [firebaseUser]
+  );
+
+  const listAllStudentsForAdmin = useCallback(async (): Promise<{
+    students: AdminStudentSummary[];
+    firestoreConnected: boolean;
+    cloudError?: string;
+  }> => {
+    if (!isAdminAuthenticated) {
+      return { students: [], firestoreConnected: false, cloudError: 'Apenas o Administrador pode listar estudantes.' };
+    }
+
+    const byKey = new Map<string, AdminStudentSummary>();
+    const makeMergeKey = (studentNumber: string, email: string, uid: string): string => {
+      const compactCode = normalizeCompactCode(studentNumber || '');
+      if (compactCode.length >= 2) return `code:${compactCode}`;
+      const cleanEmail = (email || '').trim().toLowerCase();
+      if (cleanEmail.includes('@')) return `email:${cleanEmail}`;
+      return `uid:${uid}`;
+    };
+
+    const mergeLocalStudent = (item: {
+      uid: string;
+      studentNumber: string;
+      fullName: string;
+      email: string;
+      phone?: string;
+      courseName: string;
+      universityAcronym: string;
+      currentSemester?: number;
+      lastActivityAt?: string;
+    }) => {
+      const key = makeMergeKey(item.studentNumber, item.email, item.uid);
+      const existing = byKey.get(key);
+      if (existing) {
+        if (item.uid && !existing.localUids.includes(item.uid)) {
+          existing.localUids.push(item.uid);
+        }
+        existing.source = existing.cloudUid ? 'both' : 'local';
+        if (!existing.fullName && item.fullName) existing.fullName = item.fullName;
+        if (!existing.phone && item.phone) existing.phone = item.phone;
+        if (!existing.courseName && item.courseName) existing.courseName = item.courseName;
+        if (!existing.universityAcronym && item.universityAcronym) existing.universityAcronym = item.universityAcronym;
+        if (!existing.lastActivityAt && item.lastActivityAt) existing.lastActivityAt = item.lastActivityAt;
+      } else {
+        byKey.set(key, {
+          uid: item.uid || makeLocalStudentUid(item.studentNumber || item.email || 'estudante'),
+          studentNumber: item.studentNumber || '—',
+          fullName: item.fullName || 'Sem nome',
+          email: item.email || '',
+          phone: item.phone || '',
+          courseName: item.courseName || '—',
+          universityAcronym: item.universityAcronym || '—',
+          currentSemester: item.currentSemester,
+          source: 'local',
+          localUids: item.uid ? [item.uid] : [],
+          lastActivityAt: item.lastActivityAt,
+        });
+      }
+    };
+
+    // 1. Collect local device students (registry + local workspaces)
+    listRegisteredStudents().forEach((r) => {
+      mergeLocalStudent({
+        uid: r.uid || makeLocalStudentUid(r.studentNumber || ''),
+        studentNumber: r.studentNumber || '',
+        fullName: r.fullName || '',
+        email: r.email || '',
+        phone: r.phone || '',
+        courseName: r.courseName || '',
+        universityAcronym: r.universityAcronym || '',
+        lastActivityAt: r.lastLoginAt,
+      });
+    });
+
+    listAllLocalWorkspaces().forEach(({ uid, workspace }) => {
+      const p = workspace.profile;
+      if (!p) return;
+      mergeLocalStudent({
+        uid,
+        studentNumber: p.studentNumber || '',
+        fullName: p.fullName || '',
+        email: p.email || '',
+        phone: p.phone || '',
+        courseName: p.courseName || '',
+        universityAcronym: p.universityAcronym || '',
+        currentSemester: p.currentSemester,
+        lastActivityAt: workspace.updatedAt,
+      });
+    });
+
+    // 2. Collect cloud Firestore students if system owner is connected
+    const fbUser = auth.currentUser;
+    if (!fbUser) {
+      const students = Array.from(byKey.values()).sort((a, b) =>
+        (a.fullName || a.studentNumber).localeCompare(b.fullName || b.studentNumber)
+      );
+      return { students, firestoreConnected: false };
+    }
+
+    if ((fbUser.email || '').toLowerCase() !== SYSTEM_ADMIN_PROFILE.email.toLowerCase()) {
+      const students = Array.from(byKey.values()).sort((a, b) =>
+        (a.fullName || a.studentNumber).localeCompare(b.fullName || b.studentNumber)
+      );
+      return {
+        students,
+        firestoreConnected: false,
+        cloudError: `A conta Google ligada (${fbUser.email || 'desconhecida'}) não é a conta do proprietário do sistema (${SYSTEM_ADMIN_PROFILE.email}).`,
+      };
+    }
+
+    try {
+      const snap = await getDocs(query(collection(db, 'students'), limit(500)));
+      snap.docs.forEach((studentDoc) => {
+        const d = studentDoc.data() as Partial<StudentProfile> & {
+          updatedAt?: { toDate?: () => Date } | string;
+        };
+        const cloudUid = studentDoc.id;
+        const studentNumber = String(d.studentNumber || '');
+        const email = String(d.email || '');
+        const updatedIso =
+          typeof d.updatedAt === 'string'
+            ? d.updatedAt
+            : d.updatedAt && typeof d.updatedAt.toDate === 'function'
+              ? d.updatedAt.toDate().toISOString()
+              : undefined;
+        const key = makeMergeKey(studentNumber, email, cloudUid);
+        const existing = byKey.get(key);
+        if (existing) {
+          existing.uid = cloudUid;
+          existing.cloudUid = cloudUid;
+          existing.source = 'both';
+          existing.studentNumber = studentNumber || existing.studentNumber;
+          existing.fullName = String(d.fullName || existing.fullName);
+          existing.email = email || existing.email;
+          existing.phone = String(d.phone || existing.phone || '');
+          existing.courseName = String(d.courseName || existing.courseName);
+          existing.universityAcronym = String(d.universityAcronym || existing.universityAcronym);
+          if (typeof d.currentSemester === 'number') existing.currentSemester = d.currentSemester;
+          if (updatedIso) existing.lastActivityAt = updatedIso;
+        } else {
+          byKey.set(key, {
+            uid: cloudUid,
+            studentNumber: studentNumber || '—',
+            fullName: String(d.fullName || 'Sem nome'),
+            email,
+            phone: String(d.phone || ''),
+            courseName: String(d.courseName || '—'),
+            universityAcronym: String(d.universityAcronym || '—'),
+            currentSemester: typeof d.currentSemester === 'number' ? d.currentSemester : undefined,
+            source: 'cloud',
+            cloudUid,
+            localUids: [],
+            lastActivityAt: updatedIso,
+          });
+        }
+      });
+
+      const students = Array.from(byKey.values()).sort((a, b) =>
+        (a.fullName || a.studentNumber).localeCompare(b.fullName || b.studentNumber)
+      );
+      return { students, firestoreConnected: true };
+    } catch (err) {
+      const students = Array.from(byKey.values()).sort((a, b) =>
+        (a.fullName || a.studentNumber).localeCompare(b.fullName || b.studentNumber)
+      );
+      return {
+        students,
+        firestoreConnected: false,
+        cloudError: (err as Error)?.message || 'Não foi possível carregar os estudantes da base de dados.',
+      };
+    }
+  }, [isAdminAuthenticated]);
+
+  const deleteSelectedStudents = useCallback(async (targets: AdminStudentSummary[]): Promise<{
+    firestoreDeleted: number;
+    localCleared: number;
+    firestoreConnected: boolean;
+    deletedStudentsCount: number;
+  }> => {
+    if (!isAdminAuthenticated || currentRole !== 'admin') {
+      throw new Error('Apenas o Administrador e o proprietário do sistema podem excluir estudantes.');
+    }
+    if (!Array.isArray(targets) || targets.length === 0) {
+      throw new Error('Seleccione pelo menos um estudante para excluir.');
+    }
+
+    const fbUser = auth.currentUser;
+    const isOwnerSignedIn = Boolean(
+      fbUser?.email && fbUser.email.toLowerCase() === SYSTEM_ADMIN_PROFILE.email.toLowerCase()
+    );
+    const cloudUidsToDelete = Array.from(
+      new Set(
+        targets
+          .filter((t) => t.source === 'cloud' || t.source === 'both' || Boolean(t.cloudUid))
+          .map((t) => t.cloudUid || t.uid)
+          .filter((uid) => Boolean(uid) && !uid.startsWith('local_'))
+      )
+    );
+
+    if (cloudUidsToDelete.length > 0 && !isOwnerSignedIn) {
+      throw new Error(
+        `Para excluir dados na base de dados na nuvem, ligue a conta do proprietário do sistema (${SYSTEM_ADMIN_PROFILE.email}).`
+      );
+    }
+
+    // 1. Delete selected students and all their related records from Firestore FIRST (keeping memoriaMetadata!)
+    let firestoreDeleted = 0;
+    let firestoreConnected = false;
+    if (isOwnerSignedIn && fbUser && cloudUidsToDelete.length > 0) {
+      firestoreConnected = true;
+      setDbSyncing(true);
+      try {
+        const deleteQueryInChunks = async (
+          colRef: ReturnType<typeof collection>,
+          constraint?: ReturnType<typeof where>
+        ): Promise<number> => {
+          let total = 0;
+          while (true) {
+            const q = constraint
+              ? query(colRef, constraint, limit(200))
+              : query(colRef, limit(200));
+            const snap = await getDocs(q);
+            if (snap.empty) break;
+            const batch = writeBatch(db);
+            snap.docs.forEach((d) => batch.delete(d.ref));
+            await batch.commit();
+            total += snap.size;
+            if (snap.size < 200) break;
+          }
+          return total;
+        };
+
+        const studentSubcollectionsToDelete = [
+          'curriculumCourses',
+          'semesters',
+          'semesterSubjects',
+          'academicHistory',
+          'auditLogs',
+          'uploadedDocuments',
+          'lecturerEvaluations',
+        ];
+
+        for (const studentUid of cloudUidsToDelete) {
+          // Delete student subcollections (Memória Descritiva / memoriaMetadata is preserved!)
+          for (const sub of studentSubcollectionsToDelete) {
+            firestoreDeleted += await deleteQueryInChunks(collection(db, 'students', studentUid, sub));
+          }
+
+          // Delete studentAuthIndex entries owned by this student
+          firestoreDeleted += await deleteQueryInChunks(
+            collection(db, 'studentAuthIndex'),
+            where('ownerUid', '==', studentUid)
+          );
+
+          // Delete course chat messages authored by this student
+          const roomsSnap = await getDocs(query(collection(db, 'courseChats'), limit(200)));
+          for (const roomDoc of roomsSnap.docs) {
+            firestoreDeleted += await deleteQueryInChunks(
+              collection(db, 'courseChats', roomDoc.id, 'messages'),
+              where('uid', '==', studentUid)
+            );
+          }
+
+          // Delete main student profile document
+          const studentRef = doc(db, 'students', studentUid);
+          const studentSnap = await getDoc(studentRef);
+          if (studentSnap.exists()) {
+            await deleteDoc(studentRef);
+            firestoreDeleted += 1;
+          }
+        }
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        if (code === 'permission-denied' || String(err).toLowerCase().includes('permission')) {
+          throw new Error(
+            `Apenas o proprietário do sistema (${SYSTEM_ADMIN_PROFILE.email}) tem permissão para excluir estudantes na base de dados.`
+          );
+        }
+        throw err;
+      } finally {
+        setDbSyncing(false);
+      }
+    }
+
+    // 2. Delete local records for ONLY the selected students (Memória Descritiva preserved!)
+    const localTargets = targets.flatMap((t) => {
+      const uids = new Set<string>([t.uid, ...t.localUids]);
+      if (t.cloudUid) uids.add(t.cloudUid);
+      return Array.from(uids)
+        .filter(Boolean)
+        .map((uid) => ({ uid, studentNumber: t.studentNumber, email: t.email }));
+    });
+    const credsCleared = removeStudentCredentialsMatching(localTargets);
+    const { cleared: wsCleared, removedUids } = clearLocalWorkspacesForStudents(localTargets);
+    const blobPrefixes = removedUids.map((uid) => `${uid}_`);
+    const blobsCleared = await clearProofBlobsByPrefixes(blobPrefixes);
+    const localCleared = credsCleared + wsCleared + blobsCleared;
+
+    // Reset in-memory student state only if the currently loaded student was deleted
+    const deletedUidSet = new Set(removedUids);
+    if (
+      (profile?.uid && deletedUidSet.has(profile.uid)) ||
+      (localStudentUid && deletedUidSet.has(localStudentUid))
+    ) {
+      pendingLoginRef.current = null;
+      setLocalStudentUid(null);
+      setIsCredentialsConfirmed(false);
+      setIsRegisteringProfile(false);
+      setAwaitingRegistrationConfirm(false);
+      setProfile(null);
+      setCurriculum([]);
+      setSemesters([]);
+      setSubjects([]);
+      setHistory([]);
+      setAuditLogs([]);
+      setUploadedDocuments([]);
+    }
+
+    return {
+      firestoreDeleted,
+      localCleared,
+      firestoreConnected,
+      deletedStudentsCount: targets.length,
+    };
+  }, [isAdminAuthenticated, currentRole, profile?.uid, localStudentUid]);
 
   // Load public non-PII catalog and curriculum plans immediately on startup from Firestore
   useEffect(() => {
@@ -5983,7 +6346,10 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     getLevelPerformanceReport,
     dbConnected,
     dbSyncing,
+    isSystemOwnerConnected,
     syncAllDataToFirestore,
+    listAllStudentsForAdmin,
+    deleteSelectedStudents,
   };
 
   return <AcademicContext.Provider value={value}>{children}</AcademicContext.Provider>;
