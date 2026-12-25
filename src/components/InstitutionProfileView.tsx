@@ -21,7 +21,7 @@ export function InstitutionProfileView({ onNavigate }: { onNavigate: (view: AppV
   } = useAcademic();
 
   const [selectedProvinceId, setSelectedProvinceId] = useState(
-    profile?.provinceId || MOZAMBIQUE_PROVINCES_DISTRICTS[0].id
+    profile?.provinceId || ''
   );
   const selectedProvince = useMemo(
     () => MOZAMBIQUE_PROVINCES_DISTRICTS.find((p) => p.id === selectedProvinceId) || null,
@@ -29,7 +29,7 @@ export function InstitutionProfileView({ onNavigate }: { onNavigate: (view: AppV
   );
 
   const [selectedDistrictId, setSelectedDistrictId] = useState(
-    profile?.districtId || MOZAMBIQUE_PROVINCES_DISTRICTS[0].districts[0]?.id || ''
+    profile?.districtId || ''
   );
   const selectedDistrict = useMemo(
     () => selectedProvince?.districts.find((d) => d.id === selectedDistrictId) || null,
@@ -66,10 +66,10 @@ export function InstitutionProfileView({ onNavigate }: { onNavigate: (view: AppV
   const [newUnivLogoUrl, setNewUnivLogoUrl] = useState('');
   const [updatingLogo, setUpdatingLogo] = useState(false);
   const [newUnivProvinceId, setNewUnivProvinceId] = useState(
-    profile?.provinceId || MOZAMBIQUE_PROVINCES_DISTRICTS[0].id
+    profile?.provinceId || ''
   );
   const [newUnivDistrictId, setNewUnivDistrictId] = useState(
-    profile?.districtId || MOZAMBIQUE_PROVINCES_DISTRICTS[0].districts[0]?.id || ''
+    profile?.districtId || ''
   );
   const [targetUnivId, setTargetUnivId] = useState(
     profile?.universityId || universities[0]?.id || ''
@@ -433,6 +433,7 @@ export function InstitutionProfileView({ onNavigate }: { onNavigate: (view: AppV
               }}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
             >
+              <option value="">— Seleccione a província —</option>
               {MOZAMBIQUE_PROVINCES_DISTRICTS.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -705,6 +706,7 @@ export function InstitutionProfileView({ onNavigate }: { onNavigate: (view: AppV
                 }}
                 className="px-2 py-2 text-xs border border-slate-200 rounded-lg"
               >
+                <option value="">— Seleccione a província —</option>
                 {MOZAMBIQUE_PROVINCES_DISTRICTS.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
@@ -714,8 +716,12 @@ export function InstitutionProfileView({ onNavigate }: { onNavigate: (view: AppV
               <select
                 value={newUnivDistrictId}
                 onChange={(e) => setNewUnivDistrictId(e.target.value)}
-                className="px-2 py-2 text-xs border border-slate-200 rounded-lg"
+                disabled={!newUnivProvince}
+                className="px-2 py-2 text-xs border border-slate-200 rounded-lg disabled:bg-slate-100"
               >
+                <option value="">
+                  {newUnivProvince ? '— Seleccione o distrito —' : '— Escolha a província —'}
+                </option>
                 {newUnivProvince?.districts.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}

@@ -119,6 +119,60 @@ export function findLocalWorkspaceByStudentNumber(
   return null;
 }
 
+export function listAllLocalWorkspaces(): Array<{ uid: string; workspace: LocalStudentWorkspace }> {
+  const results: Array<{ uid: string; workspace: LocalStudentWorkspace }> = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(WORKSPACE_PREFIX)) continue;
+      const uid = key.slice(WORKSPACE_PREFIX.length);
+      const ws = loadLocalWorkspace(uid);
+      if (ws?.profile?.studentNumber || ws?.profile?.email) {
+        results.push({ uid, workspace: ws });
+      }
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  results.sort((a, b) => (b.workspace.updatedAt || '').localeCompare(a.workspace.updatedAt || ''));
+  return results;
+}
+
+export function findLocalWorkspaceByIdentifier(
+  identifier: string
+): { uid: string; workspace: LocalStudentWorkspace } | null {
+  const raw = identifier.trim();
+  if (!raw) return null;
+  const norm = raw.toLowerCase();
+  const compact = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const digits = raw.replace(/\D/g, '');
+  const last9 = digits.length >= 9 ? digits.slice(-9) : '';
+
+  const all = listAllLocalWorkspaces();
+  for (const item of all) {
+    const p = item.workspace.profile;
+    if (!p) continue;
+    const pCode = (p.studentNumber || '').trim().toLowerCase();
+    const pCompact = (p.studentNumber || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const pEmail = (p.email || '').trim().toLowerCase();
+    const pPhoneDigits = (p.phone || '').replace(/\D/g, '');
+    const pPhoneLast9 = pPhoneDigits.length >= 9 ? pPhoneDigits.slice(-9) : '';
+    const pDoc = (p.idDocumentNumber || '').trim().toLowerCase();
+    const pDocCompact = (p.idDocumentNumber || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+    if (pCode && pCode === norm) return item;
+    if (compact.length >= 4 && pCompact && pCompact === compact) return item;
+    if (pEmail && pEmail === norm) return item;
+    if (pDoc && pDoc === norm) return item;
+    if (compact.length >= 5 && pDocCompact && pDocCompact === compact) return item;
+    if (digits.length >= 6 && pPhoneDigits) {
+      if (pPhoneDigits.includes(digits) || digits.includes(pPhoneDigits)) return item;
+      if (last9 && pPhoneLast9 && last9 === pPhoneLast9) return item;
+    }
+  }
+  return null;
+}
+
 export function updateLocalWorkspacePasswordHash(studentNumber: string, passwordHash: string): void {
   const norm = studentNumber.trim().toUpperCase();
   const compact = norm.replace(/[^A-Z0-9]/g, '');
@@ -172,7 +226,7 @@ export interface StoredCoursePlanItem {
   semesterNumber: number;
   credits: number;
   workloadHours: number;
-  courseType: 'Obrigatória' | 'Optativa' | 'Nuclear' | 'Complementar';
+  courseType: 'Obrigatória' | 'Optativa' | 'Nuclear' | 'Complementar' | 'Transversal';
   prerequisites: string[];
 }
 

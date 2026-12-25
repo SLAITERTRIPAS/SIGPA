@@ -34,7 +34,9 @@ import { StoredCoursePlanItem } from '../utils/localStudentWorkspace';
 import { listRegisteredStudents } from '../utils/studentAuth';
 import { InstitutionLogo } from './InstitutionLogo';
 import { MozambiqueIesDirectoryPanel } from './MozambiqueIesDirectoryPanel';
+import { PageBackButton } from './PageBackButton';
 import { PWAInstallButton } from './PWAInstallButton';
+import { LiveWeatherPill } from './LiveWeatherPill';
 
 type AdminTab =
   | 'admin_reports'
@@ -60,9 +62,14 @@ export function AdminWorkspaceShell() {
     saveCourseCurriculumPlan,
     getCourseCurriculumPlan,
     logoutAdmin,
+    dbConnected,
+    dbSyncing,
+    signInWithGoogle,
+    syncAllDataToFirestore,
   } = useAcademic();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('admin_reports');
+  const [tabHistory, setTabHistory] = useState<AdminTab[]>(['admin_reports']);
   const [isSidebarMinimized, setIsSidebarMinimized] = useState(false);
 
   // Global feedback banners
@@ -73,6 +80,44 @@ export function AdminWorkspaceShell() {
     setNotice(null);
     setError(null);
   };
+
+  const ADMIN_TAB_LABELS: Record<AdminTab, string> = {
+    admin_reports: 'Relatório Geral do Sistema',
+    admin_directors: 'Diretores de Curso',
+    admin_institutions: 'Instituições e Faculdades',
+    admin_courses: 'Cursos Registados',
+    admin_curriculum: 'Planos Curriculares',
+    admin_ies_directory: 'IES de Moçambique',
+  };
+
+  const handleNavigateTab = (tab: AdminTab) => {
+    clearBanners();
+    setTabHistory((prev) => {
+      if (prev[prev.length - 1] === tab) return prev;
+      return [...prev.slice(-24), tab];
+    });
+    setActiveTab(tab);
+  };
+
+  const handleBackTab = () => {
+    clearBanners();
+    if (tabHistory.length > 1) {
+      const nextHistory = tabHistory.slice(0, -1);
+      setTabHistory(nextHistory);
+      setActiveTab(nextHistory[nextHistory.length - 1]);
+      return;
+    }
+    setActiveTab('admin_reports');
+    setTabHistory(['admin_reports']);
+  };
+
+  const showAdminBackButton = activeTab !== 'admin_reports' || tabHistory.length > 1;
+  const previousAdminTab =
+    tabHistory.length > 1
+      ? tabHistory[tabHistory.length - 2]
+      : activeTab !== 'admin_reports'
+        ? 'admin_reports'
+        : undefined;
 
   // --- Computed System Metrics ---
   const allFaculties = useMemo(
@@ -187,14 +232,12 @@ export function AdminWorkspaceShell() {
   const [instSearch, setInstSearch] = useState('');
   const [newUnivName, setNewUnivName] = useState('');
   const [newUnivAcronym, setNewUnivAcronym] = useState('');
-  const [newUnivProvId, setNewUnivProvId] = useState(MOZAMBIQUE_PROVINCES_DISTRICTS[0]?.id || '');
+  const [newUnivProvId, setNewUnivProvId] = useState('');
   const selectedInstProvince = useMemo(
     () => MOZAMBIQUE_PROVINCES_DISTRICTS.find((p) => p.id === newUnivProvId) || null,
     [newUnivProvId]
   );
-  const [newUnivDistId, setNewUnivDistId] = useState(
-    MOZAMBIQUE_PROVINCES_DISTRICTS[0]?.districts[0]?.id || ''
-  );
+  const [newUnivDistId, setNewUnivDistId] = useState('');
   const [newUnivLogoUrl, setNewUnivLogoUrl] = useState('');
   const [creatingUniv, setCreatingUniv] = useState(false);
 
@@ -291,6 +334,114 @@ export function AdminWorkspaceShell() {
   const [creatingCourse, setCreatingCourse] = useState(false);
   const [courseSearch, setCourseSearch] = useState('');
 
+  const [newCoursePlanItems, setNewCoursePlanItems] = useState<StoredCoursePlanItem[] | null>(null);
+  const [newCoursePlanSource, setNewCoursePlanSource] = useState<string>('');
+  const [uploadingNewCoursePlan, setUploadingNewCoursePlan] = useState(false);
+
+  const handleUploadNewCoursePlanFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    clearBanners();
+    setUploadingNewCoursePlan(true);
+    try {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.csv') || lower.endsWith('.txt')) {
+        const text = await file.text();
+        const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const parsed: StoredCoursePlanItem[] = [];
+        lines.forEach((line, idx) => {
+          const sep = line.includes(';') ? ';' : ',';
+          const cols = line.split(sep).map((c) => c.trim());
+          if (idx === 0 && /c[oó]digo|code|disciplina/i.test(cols[0] || '')) return;
+          if (cols.length < 2) return;
+          const code = (cols[0] || `DISC${idx + 1}`).toUpperCase().slice(0, 30);
+          const name = (cols[1] || '').slice(0, 160);
+          if (!name) return;
+          const sem = Math.max(1, Math.min(20, Number(cols[2]) || 1));
+          const cred = Math.max(1, Number(cols[3]) || 5);
+          const hrs = Math.max(10, Number(cols[4]) || 60);
+          const rawType = (cols[5] || 'Nuclear').trim();
+          const validType: CourseType = ['Obrigatória', 'Optativa', 'Nuclear', 'Complementar'].includes(rawType)
+            ? (rawType as CourseType)
+            : 'Nuclear';
+          const prereqs = (cols[6] || '').split('|').map((p) => p.trim()).filter(Boolean);
+
+          parsed.push({
+            code,
+            name,
+            semesterNumber: sem,
+            credits: cred,
+            workloadHours: hrs,
+            courseType: validType,
+            prerequisites: prereqs,
+          });
+        });
+        if (parsed.length === 0) {
+          throw new Error('Nenhuma disciplina reconhecida no ficheiro CSV.');
+        }
+        setNewCoursePlanItems(parsed);
+        setNewCoursePlanSource(file.name);
+        setNotice(`Plano curricular carregado (${parsed.length} cadeiras) para o novo curso.`);
+        return;
+      }
+
+      const reader = new FileReader();
+      const base64Data: string = await new Promise((resolve, reject) => {
+        reader.onload = () => {
+          const result = String(reader.result || '');
+          const base64 = result.split(',')[1] || '';
+          resolve(base64);
+        };
+        reader.onerror = () => reject(new Error('Falha ao ler ficheiro.'));
+        reader.readAsDataURL(file);
+      });
+
+      const resp = await fetch('/api/documents/parse-grade-statement', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type || 'application/pdf',
+          base64Data,
+          curriculumCourses: [],
+        }),
+      });
+      const json = await resp.json();
+      if (!resp.ok) {
+        throw new Error(json.error || 'Erro ao extrair plano do documento.');
+      }
+      const entries = Array.isArray(json.entries) ? json.entries : [];
+      if (entries.length === 0) {
+        throw new Error('Nenhuma disciplina extraída do documento.');
+      }
+      const parsed: StoredCoursePlanItem[] = entries.map((item: any, i: number) => ({
+        code: (item.courseCode || `CAD${String(i + 1).padStart(2, '0')}`).trim().toUpperCase().slice(0, 30),
+        name: (item.courseName || `Disciplina ${i + 1}`).trim().slice(0, 160),
+        semesterNumber: Math.max(1, Math.min(20, item.semesterNumber || (item.level ? item.level * 2 - 1 : 1))),
+        credits: 5,
+        workloadHours: 60,
+        courseType: 'Nuclear',
+        prerequisites: [],
+      }));
+      setNewCoursePlanItems(parsed);
+      setNewCoursePlanSource(file.name);
+      setNotice(`Plano curricular importado com sucesso (${parsed.length} cadeiras).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao carregar plano.');
+    } finally {
+      setUploadingNewCoursePlan(false);
+    }
+  };
+
+  const handleSelectNewCourseTemplate = (key: keyof typeof CURRICULUM_TEMPLATES) => {
+    const tpl = CURRICULUM_TEMPLATES[key];
+    const filtered = tpl.courses.filter((c) => c.semesterNumber <= newCourseSemesters);
+    setNewCoursePlanItems(filtered);
+    setNewCoursePlanSource(tpl.label);
+    setNotice(`Modelo "${tpl.label}" (${filtered.length} cadeiras) seleccionado para o novo curso.`);
+  };
+
   const handleCreateCourse = async (e: React.FormEvent) => {
     e.preventDefault();
     clearBanners();
@@ -313,12 +464,38 @@ export function AdminWorkspaceShell() {
         totalSemesters: Number(newCourseSemesters) || 8,
         regime: newCourseRegime,
       });
+
+      let planToSave = newCoursePlanItems;
+      let sourceName = newCoursePlanSource;
+      if (!planToSave || planToSave.length === 0) {
+        const norm = created.name.toLowerCase();
+        if (norm.includes('informática aplicada') || norm.includes('informatica aplicada')) {
+          planToSave = CURRICULUM_TEMPLATES.informatica_aplicada.courses.filter(c => c.semesterNumber <= created.totalSemesters);
+          sourceName = CURRICULUM_TEMPLATES.informatica_aplicada.label;
+        } else if (norm.includes('informática') || norm.includes('informatica') || norm.includes('computação') || norm.includes('software')) {
+          planToSave = CURRICULUM_TEMPLATES.informatica.courses.filter(c => c.semesterNumber <= created.totalSemesters);
+          sourceName = CURRICULUM_TEMPLATES.informatica.label;
+        } else if (norm.includes('gestão') || norm.includes('gestao') || norm.includes('economia')) {
+          planToSave = CURRICULUM_TEMPLATES.gestao.courses.filter(c => c.semesterNumber <= created.totalSemesters);
+          sourceName = CURRICULUM_TEMPLATES.gestao.label;
+        }
+      }
+
+      if (planToSave && planToSave.length > 0) {
+        saveCourseCurriculumPlan(created.id, created.name, planToSave, {
+          universityAcronym: courseTargetUniv?.acronym,
+          sourceFileName: sourceName || 'Registo do Curso',
+        });
+      }
+
       setPlanTargetUnivId(effUnivId);
       setPlanTargetFacId(effFacId);
       setPlanTargetCourseId(created.id);
       setNewCourseName('');
+      setNewCoursePlanItems(null);
+      setNewCoursePlanSource('');
       setNotice(
-        `Curso "${created.name}" (${created.regime}) registado com sucesso em ${courseTargetUniv?.acronym}.`
+        `Curso "${created.name}" (${created.regime}) registado com sucesso em ${courseTargetUniv?.acronym} com plano de ${planToSave?.length || 0} cadeiras.`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao registar curso.');
@@ -750,6 +927,43 @@ export function AdminWorkspaceShell() {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
+            <LiveWeatherPill compact className="hidden md:inline-flex" />
+            <button
+              type="button"
+              disabled={dbSyncing}
+              onClick={async () => {
+                clearBanners();
+                try {
+                  if (!dbConnected) {
+                    await signInWithGoogle();
+                  }
+                  const res = await syncAllDataToFirestore();
+                  setNotice(
+                    `Base de dados sincronizada com sucesso (${res.syncedCount} registos gravados directamente na nuvem).`
+                  );
+                } catch (err) {
+                  setError(
+                    err instanceof Error
+                      ? err.message
+                      : 'Não foi possível ligar ou sincronizar com a base de dados.'
+                  );
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                dbConnected
+                  ? 'bg-emerald-600/90 hover:bg-emerald-700 text-white'
+                  : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>
+                {dbSyncing
+                  ? 'A sincronizar...'
+                  : dbConnected
+                    ? 'Sincronizar DB'
+                    : 'Ligar Base de Dados'}
+              </span>
+            </button>
             <PWAInstallButton variant="header" className="hidden sm:inline-flex" />
             <div className="hidden lg:flex flex-col text-right">
               <span className="text-xs font-bold text-slate-100">{SYSTEM_ADMIN_PROFILE.fullName}</span>
@@ -804,10 +1018,7 @@ export function AdminWorkspaceShell() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => {
-                      clearBanners();
-                      setActiveTab(item.id);
-                    }}
+                    onClick={() => handleNavigateTab(item.id)}
                     className={`w-full text-left p-3 rounded-xl transition-all cursor-pointer flex items-center gap-3 ${
                       isActive
                         ? 'bg-[#0b4b75] text-white shadow-sm'
@@ -846,6 +1057,14 @@ export function AdminWorkspaceShell() {
 
         {/* Área Principal do Administrador */}
         <main className="flex-1 min-w-0 space-y-5">
+          {showAdminBackButton && (
+            <PageBackButton
+              onBack={handleBackTab}
+              previousLabel={previousAdminTab ? ADMIN_TAB_LABELS[previousAdminTab] : undefined}
+              currentLabel={ADMIN_TAB_LABELS[activeTab]}
+              className="mb-0"
+            />
+          )}
           {error && (
             <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs font-semibold text-red-800 print:hidden">
               {error}
@@ -950,7 +1169,7 @@ export function AdminWorkspaceShell() {
                   </h3>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('admin_directors')}
+                    onClick={() => handleNavigateTab('admin_directors')}
                     className="text-xs font-semibold text-[#0b4b75] hover:underline cursor-pointer print:hidden"
                   >
                     Gerir Diretores →
@@ -1311,14 +1530,12 @@ export function AdminWorkspaceShell() {
                       <select
                         value={newUnivProvId}
                         onChange={(e) => {
-                          const p = MOZAMBIQUE_PROVINCES_DISTRICTS.find(
-                            (x) => x.id === e.target.value
-                          );
                           setNewUnivProvId(e.target.value);
-                          setNewUnivDistId(p?.districts[0]?.id || '');
+                          setNewUnivDistId('');
                         }}
                         className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
                       >
+                        <option value="">— Seleccione a província —</option>
                         {MOZAMBIQUE_PROVINCES_DISTRICTS.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name}
@@ -1331,8 +1548,12 @@ export function AdminWorkspaceShell() {
                       <select
                         value={newUnivDistId}
                         onChange={(e) => setNewUnivDistId(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white"
+                        disabled={!selectedInstProvince}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-white disabled:bg-slate-100"
                       >
+                        <option value="">
+                          {selectedInstProvince ? '— Seleccione o distrito —' : '— Escolha a província —'}
+                        </option>
                         {(selectedInstProvince?.districts || []).map((d) => (
                           <option key={d.id} value={d.id}>
                             {d.name}
@@ -1480,7 +1701,7 @@ export function AdminWorkspaceShell() {
                                 onClick={() => {
                                   setCourseTargetUnivId(u.id);
                                   setCourseTargetFacId(u.faculties[0]?.id || '');
-                                  setActiveTab('admin_courses');
+                                  handleNavigateTab('admin_courses');
                                 }}
                                 className="px-2.5 py-1 text-[11px] font-semibold text-[#0b4b75] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
                               >
@@ -1613,6 +1834,74 @@ export function AdminWorkspaceShell() {
                   </div>
                 </div>
 
+                {/* Carregamento do Plano Curricular Específico do Curso */}
+                <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                        <BookOpen className="w-4 h-4 text-[#0b4b75]" />
+                        <span>Plano Curricular Específico do Curso</span>
+                      </span>
+                      <p className="text-[11px] text-slate-500">
+                        Cada curso tem o seu próprio plano curricular. Carregue um ficheiro (CSV, TXT, PDF) ou aplique um modelo de referência para este curso.
+                      </p>
+                    </div>
+                    {newCoursePlanItems && newCoursePlanItems.length > 0 && (
+                      <span className="px-2.5 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg font-semibold text-[11px]">
+                        ✓ {newCoursePlanItems.length} cadeiras carregadas ({newCoursePlanSource || 'Personalizado'})
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                      <p className="font-semibold text-slate-800 text-[11px]">
+                        Carregar Ficheiro (CSV, TXT ou PDF/Imagem)
+                      </p>
+                      <label className="inline-flex items-center gap-2 px-3 py-1.5 bg-[#0b4b75] hover:bg-[#083858] text-white font-semibold rounded-lg cursor-pointer text-xs shadow-xs">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{uploadingNewCoursePlan ? 'A processar...' : 'Carregar Plano (Ficheiro)'}</span>
+                        <input
+                          type="file"
+                          accept=".csv,.txt,.pdf,image/png,image/jpeg"
+                          disabled={uploadingNewCoursePlan}
+                          onChange={handleUploadNewCoursePlanFile}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                      <p className="font-semibold text-slate-800 text-[11px]">
+                        Ou Aplicar Modelo Curricular
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectNewCourseTemplate('informatica_aplicada')}
+                          className="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded font-medium text-[11px] text-slate-700 cursor-pointer"
+                        >
+                          Inf. Aplicada
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectNewCourseTemplate('informatica')}
+                          className="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded font-medium text-[11px] text-slate-700 cursor-pointer"
+                        >
+                          Eng. Informática
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectNewCourseTemplate('gestao')}
+                          className="px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded font-medium text-[11px] text-slate-700 cursor-pointer"
+                        >
+                          Gestão
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="flex justify-end">
                   <button
                     type="submit"
@@ -1688,7 +1977,7 @@ export function AdminWorkspaceShell() {
                                   setPlanTargetUnivId(c.universityId);
                                   setPlanTargetFacId(c.facultyId);
                                   setPlanTargetCourseId(c.id);
-                                  setActiveTab('admin_curriculum');
+                                  handleNavigateTab('admin_curriculum');
                                 }}
                                 className="px-2.5 py-1 text-[11px] font-semibold text-[#0b4b75] bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
                               >

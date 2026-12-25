@@ -5,6 +5,7 @@ import { formatAuthError, getLastUsedStudentNumber } from '../utils/studentAuth'
 import { MfaResetModal } from './MfaResetModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { StudentOnboarding } from './StudentOnboarding';
+import { LiveWeatherPill } from './LiveWeatherPill';
 import { SYSTEM_ADMIN_PROFILE } from '../data/defaultDirectorData';
 
 export function LoginScreen() {
@@ -100,11 +101,11 @@ export function LoginScreen() {
         return;
       }
 
-      // 3. Código do Estudante (numérico ou alfanumérico, ex: 20260419 ou 11.0588.2021), E-mail ou Telefone
+      // 3. Código do Estudante (numérico ou alfanumérico, ex: 20260419 ou 11.0588.2021), E-mail, Telefone ou BI
       const success = await loginWithStudentCredentials(cleanId, password);
       if (!success) {
         setError(
-          'Conta não encontrada neste navegador para o identificador indicado. Confirme o Código de Estudante / E-mail ou clique em "Criar Conta de Estudante" abaixo para efectuar o seu registo.'
+          'Não foi possível localizar uma conta activa para o identificador e senha indicados. Tente entrar com o seu E-mail ou Google (se registado noutro dispositivo), ou clique em "Criar Conta de Estudante".'
         );
       }
     } catch (err) {
@@ -128,7 +129,12 @@ export function LoginScreen() {
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#e6e6e6] flex items-center justify-center p-4 sm:p-6 font-sans relative overflow-hidden">
+    <div className="min-h-screen w-full bg-[#e6e6e6] flex flex-col items-center justify-center p-4 sm:p-6 font-sans relative overflow-hidden">
+      {/* Localização e Temperatura em tempo real logo ao abrir o sistema */}
+      <div className="relative z-10 w-full max-w-[440px] flex justify-center sm:justify-end mb-4">
+        <LiveWeatherPill />
+      </div>
+
       {/* Container com efeito de folhas de papel empilhadas */}
       <div className="relative w-full max-w-[440px]">
         {/* Folha traseira inclinada à esquerda */}

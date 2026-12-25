@@ -15,6 +15,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidSha256Token(token) {
+      return token is string && token.size() == 64 && token.matches('^[a-f0-9]{64}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -37,6 +41,14 @@ service cloud.firestore {
 
     function isOwner(studentId) {
       return isSignedIn() && request.auth.uid == studentId;
+    }
+
+    function isSystemAdmin() {
+      return isSignedIn() &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        'email' in request.auth.token &&
+        request.auth.token.email == 'slaitertripas@gmail.com';
     }
 
     function studentExists(studentId) {
@@ -183,7 +195,7 @@ service cloud.firestore {
         data.semesterNumber is int && data.semesterNumber >= 1 && data.semesterNumber <= 20 &&
         (data.credits is int || data.credits is float) && data.credits >= 1 && data.credits <= 60 &&
         data.workloadHours is int && data.workloadHours >= 1 && data.workloadHours <= 500 &&
-        data.courseType in ['Obrigatória', 'Optativa', 'Nuclear', 'Complementar'] &&
+        data.courseType in ['Obrigatória', 'Optativa', 'Nuclear', 'Complementar', 'Transversal'] &&
         data.prerequisites is list && data.prerequisites.size() <= 10 &&
         (data.prerequisites.size() == 0 || (data.prerequisites[0] is string && data.prerequisites[0].size() <= 80)) &&
         data.createdAt is timestamp &&
@@ -424,6 +436,154 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidStudentAuthIndex(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'studentNumber', 'loginEmail', 'authProvider', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'studentNumber', 'loginEmail', 'authProvider',
+          'courseName', 'universityAcronym', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) && data.ownerUid == request.auth.uid &&
+        data.studentNumber is string && data.studentNumber.size() >= 2 && data.studentNumber.size() <= 40 &&
+        data.loginEmail is string && data.loginEmail.size() >= 5 && data.loginEmail.size() <= 150 &&
+        data.authProvider in ['password', 'google'] &&
+        (!('courseName' in data) || (data.courseName is string && data.courseName.size() <= 180)) &&
+        (!('universityAcronym' in data) || (data.universityAcronym is string && data.universityAcronym.size() <= 24)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCurriculumPlan(data, courseKey) {
+      return data.keys().hasAll(['courseKey', 'courseName', 'courses', 'isActive', 'createdBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'courseKey', 'courseName', 'universityAcronym', 'sourceFileName',
+          'courses', 'isActive', 'createdBy', 'updatedAt'
+        ]) &&
+        isValidId(data.courseKey) && data.courseKey == courseKey &&
+        data.courseName is string && data.courseName.size() >= 2 && data.courseName.size() <= 180 &&
+        (!('universityAcronym' in data) || (data.universityAcronym is string && data.universityAcronym.size() <= 24)) &&
+        (!('sourceFileName' in data) || (data.sourceFileName is string && data.sourceFileName.size() <= 180)) &&
+        data.courses is list && data.courses.size() <= 120 &&
+        (data.courses.size() == 0 || data.courses[0] is map) &&
+        data.isActive is bool &&
+        isValidId(data.createdBy) && data.createdBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDirectorRecord(data, directorId) {
+      return data.keys().hasAll(['id', 'fullName', 'nuit', 'email', 'createdBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'fullName', 'title', 'nuit', 'email', 'phone', 'department',
+          'universityId', 'universityName', 'universityAcronym',
+          'facultyId', 'facultyName', 'courseId', 'courseName', 'academicDegree',
+          'createdBy', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == directorId &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 160 &&
+        (!('title' in data) || (data.title is string && data.title.size() <= 100)) &&
+        data.nuit is string && data.nuit.size() <= 30 &&
+        data.email is string && data.email.size() <= 150 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('department' in data) || (data.department is string && data.department.size() <= 160)) &&
+        (!('universityId' in data) || (data.universityId is string && data.universityId.size() <= 128)) &&
+        (!('universityName' in data) || (data.universityName is string && data.universityName.size() <= 180)) &&
+        (!('universityAcronym' in data) || (data.universityAcronym is string && data.universityAcronym.size() <= 24)) &&
+        (!('facultyId' in data) || (data.facultyId is string && data.facultyId.size() <= 128)) &&
+        (!('facultyName' in data) || (data.facultyName is string && data.facultyName.size() <= 180)) &&
+        (!('courseId' in data) || (data.courseId is string && data.courseId.size() <= 128)) &&
+        (!('courseName' in data) || (data.courseName is string && data.courseName.size() <= 180)) &&
+        (!('academicDegree' in data) || (data.academicDegree is string && data.academicDegree.size() <= 60)) &&
+        isValidId(data.createdBy) && data.createdBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLecturerRecord(data, lecturerId) {
+      return data.keys().hasAll(['id', 'fullName', 'createdBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'fullName', 'nuit', 'academicTitle', 'category', 'email', 'phone',
+          'department', 'assignedCourseCodes', 'createdBy', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == lecturerId &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 160 &&
+        (!('nuit' in data) || (data.nuit is string && data.nuit.size() <= 30)) &&
+        (!('academicTitle' in data) || (data.academicTitle is string && data.academicTitle.size() <= 80)) &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 80)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 150)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('department' in data) || (data.department is string && data.department.size() <= 160)) &&
+        (!('assignedCourseCodes' in data) || (data.assignedCourseCodes is list && data.assignedCourseCodes.size() <= 50)) &&
+        isValidId(data.createdBy) && data.createdBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSubjectAssignment(data, assignmentId) {
+      return data.keys().hasAll([
+          'id', 'courseCode', 'courseName', 'semesterNumber', 'primaryLecturerName', 'createdBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'courseCode', 'courseName', 'semesterNumber', 'academicYear', 'turma',
+          'primaryLecturerId', 'primaryLecturerName', 'primaryLecturerCategory',
+          'primaryLecturerContact', 'assistantLecturerName', 'isLockedByDirector',
+          'assignedByDirector', 'createdBy', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == assignmentId &&
+        data.courseCode is string && data.courseCode.size() >= 1 && data.courseCode.size() <= 40 &&
+        data.courseName is string && data.courseName.size() >= 1 && data.courseName.size() <= 180 &&
+        data.semesterNumber is int && data.semesterNumber >= 1 && data.semesterNumber <= 20 &&
+        (!('academicYear' in data) || (data.academicYear is string && data.academicYear.size() <= 30)) &&
+        (!('turma' in data) || (data.turma is string && data.turma.size() <= 60)) &&
+        (!('primaryLecturerId' in data) || (data.primaryLecturerId is string && data.primaryLecturerId.size() <= 128)) &&
+        data.primaryLecturerName is string && data.primaryLecturerName.size() >= 1 && data.primaryLecturerName.size() <= 160 &&
+        (!('primaryLecturerCategory' in data) || (data.primaryLecturerCategory is string && data.primaryLecturerCategory.size() <= 80)) &&
+        (!('primaryLecturerContact' in data) || (data.primaryLecturerContact is string && data.primaryLecturerContact.size() <= 120)) &&
+        (!('assistantLecturerName' in data) || (data.assistantLecturerName is string && data.assistantLecturerName.size() <= 160)) &&
+        (!('isLockedByDirector' in data) || data.isLockedByDirector is bool) &&
+        (!('assignedByDirector' in data) || (data.assignedByDirector is string && data.assignedByDirector.size() <= 160)) &&
+        isValidId(data.createdBy) && data.createdBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCourseSettings(data, courseId) {
+      return data.keys().hasAll(['courseId', 'createdBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'courseId', 'courseName', 'degree', 'universityName', 'universityAcronym',
+          'facultyName', 'directorName', 'directorTitle', 'directorEmail', 'directorPhone',
+          'academicCalendarYear', 'createdBy', 'updatedAt'
+        ]) &&
+        isValidId(data.courseId) && data.courseId == courseId &&
+        (!('courseName' in data) || (data.courseName is string && data.courseName.size() <= 180)) &&
+        (!('degree' in data) || (data.degree is string && data.degree.size() <= 80)) &&
+        (!('universityName' in data) || (data.universityName is string && data.universityName.size() <= 180)) &&
+        (!('universityAcronym' in data) || (data.universityAcronym is string && data.universityAcronym.size() <= 24)) &&
+        (!('facultyName' in data) || (data.facultyName is string && data.facultyName.size() <= 180)) &&
+        (!('directorName' in data) || (data.directorName is string && data.directorName.size() <= 160)) &&
+        (!('directorTitle' in data) || (data.directorTitle is string && data.directorTitle.size() <= 100)) &&
+        (!('directorEmail' in data) || (data.directorEmail is string && data.directorEmail.size() <= 150)) &&
+        (!('directorPhone' in data) || (data.directorPhone is string && data.directorPhone.size() <= 40)) &&
+        (!('academicCalendarYear' in data) || (data.academicCalendarYear is string && data.academicCalendarYear.size() <= 30)) &&
+        isValidId(data.createdBy) && data.createdBy == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLecturerEvaluation(data, studentId, subjectId) {
+      return data.keys().hasAll(['uid', 'subjectId', 'rating', 'comment', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'subjectId', 'rating', 'comment', 'updatedAt']) &&
+        isValidId(data.uid) && data.uid == studentId &&
+        isValidId(data.subjectId) && data.subjectId == subjectId &&
+        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+        data.comment is string && data.comment.size() <= 1000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMemoriaMetadata(data, studentId) {
+      return data.keys().hasAll(['uid', 'data', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'data', 'updatedAt']) &&
+        isValidId(data.uid) && data.uid == studentId &&
+        data.data is map && data.data.size() <= 60 &&
+        data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Match Rules
     // -------------------------------------------------------------------------
@@ -659,14 +819,36 @@ service cloud.firestore {
         // Permanent archive: never overwrite or delete uploaded document records
         allow update, delete: if false;
       }
+
+      match /lecturerEvaluations/{subjectId} {
+        allow get: if isValidId(studentId) && isValidId(subjectId) && isOwner(studentId);
+        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow create, update: if isValidId(studentId) && isValidId(subjectId) &&
+          isOwner(studentId) &&
+          isValidLecturerEvaluation(incoming(), studentId, subjectId) &&
+          incoming().updatedAt == request.time &&
+          studentExists(studentId);
+        allow delete: if isValidId(studentId) && isValidId(subjectId) && isOwner(studentId);
+      }
+
+      match /memoriaMetadata/{docId} {
+        allow get: if isValidId(studentId) && isValidId(docId) && isOwner(studentId);
+        allow list: if isValidId(studentId) && isOwner(studentId) && resource.data.uid == request.auth.uid;
+        allow create, update: if isValidId(studentId) && isValidId(docId) &&
+          isOwner(studentId) &&
+          isValidMemoriaMetadata(incoming(), studentId) &&
+          incoming().updatedAt == request.time &&
+          studentExists(studentId);
+        allow delete: if isValidId(studentId) && isValidId(docId) && isOwner(studentId);
+      }
     }
 
     // -------------------------------------------------------------------------
-    // Institutional Catalog (Universities, Faculties, Courses)
+    // Institutional Catalog (Universities, Faculties, Courses) — Non-PII public read
     // -------------------------------------------------------------------------
     match /universities/{univId} {
-      allow get: if isValidId(univId) && isSignedIn();
-      allow list: if isSignedIn() && resource.data.isActive == true;
+      allow get: if isValidId(univId) && (isSignedIn() || resource.data.isActive == true);
+      allow list: if resource.data.isActive == true;
       allow create: if isValidId(univId) &&
         isVerified() &&
         isValidUniversity(incoming()) &&
@@ -674,33 +856,33 @@ service cloud.firestore {
         incoming().updatedAt is timestamp;
       allow update: if isValidId(univId) &&
         isVerified() &&
-        existing().createdBy == request.auth.uid &&
+        (existing().createdBy == request.auth.uid || isSystemAdmin()) &&
         isValidUniversity(incoming()) &&
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt is timestamp &&
         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'acronym', 'logoUrl', 'updatedAt']);
-      allow delete: if false;
+      allow delete: if isSystemAdmin();
 
       match /faculties/{facultyId} {
-        allow get: if isValidId(univId) && isValidId(facultyId) && isSignedIn();
-        allow list: if isValidId(univId) && isSignedIn() && resource.data.isActive == true;
+        allow get: if isValidId(univId) && isValidId(facultyId) && (isSignedIn() || resource.data.isActive == true);
+        allow list: if isValidId(univId) && resource.data.isActive == true;
         allow create: if isValidId(univId) && isValidId(facultyId) &&
           isVerified() &&
           isValidFaculty(incoming(), univId) &&
           incoming().createdAt is timestamp &&
           exists(/databases/$(database)/documents/universities/$(univId));
-        allow update, delete: if false;
+        allow update, delete: if isSystemAdmin();
 
         match /courses/{courseId} {
-          allow get: if isValidId(univId) && isValidId(facultyId) && isValidId(courseId) && isSignedIn();
-          allow list: if isValidId(univId) && isValidId(facultyId) && isSignedIn() && resource.data.isActive == true;
+          allow get: if isValidId(univId) && isValidId(facultyId) && isValidId(courseId) && (isSignedIn() || resource.data.isActive == true);
+          allow list: if isValidId(univId) && isValidId(facultyId) && resource.data.isActive == true;
           allow create: if isValidId(univId) && isValidId(facultyId) && isValidId(courseId) &&
             isVerified() &&
             isValidCourse(incoming(), univId, facultyId) &&
             incoming().createdAt is timestamp &&
             exists(/databases/$(database)/documents/universities/$(univId)/faculties/$(facultyId));
-          allow update, delete: if false;
+          allow update, delete: if isSystemAdmin();
         }
       }
     }
@@ -763,6 +945,147 @@ service cloud.firestore {
           isVerified() &&
           existing().uid == request.auth.uid;
       }
+    }
+
+    // -------------------------------------------------------------------------
+    // Cross-Device Student Login Index (Non-enumerable SHA-256 token lookup)
+    // -------------------------------------------------------------------------
+    match /studentAuthIndex/{tokenId} {
+      // Only a caller who already possesses BOTH the exact identifier and password can compute the 64-hex SHA-256 tokenId
+      allow get: if isValidSha256Token(tokenId);
+      allow list: if false; // Never allow listing or enumeration
+      allow create: if isValidSha256Token(tokenId) &&
+        isSignedIn() &&
+        isValidStudentAuthIndex(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidSha256Token(tokenId) &&
+        isSignedIn() &&
+        existing().ownerUid == request.auth.uid &&
+        isValidStudentAuthIndex(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'studentNumber', 'loginEmail', 'authProvider', 'courseName', 'universityAcronym', 'updatedAt'
+        ]);
+      allow delete: if isValidSha256Token(tokenId) &&
+        isSignedIn() &&
+        existing().ownerUid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Institutional Curriculum Plans (Non-PII course plans)
+    // -------------------------------------------------------------------------
+    match /curriculumPlans/{courseKey} {
+      allow get: if isValidId(courseKey) && (isSignedIn() || resource.data.isActive == true);
+      allow list: if resource.data.isActive == true;
+      allow create: if isValidId(courseKey) &&
+        isSignedIn() &&
+        isValidCurriculumPlan(incoming(), courseKey) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(courseKey) &&
+        isSignedIn() &&
+        (existing().createdBy == request.auth.uid || isSystemAdmin()) &&
+        isValidCurriculumPlan(incoming(), courseKey) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'courseName', 'universityAcronym', 'sourceFileName', 'courses', 'isActive', 'updatedAt'
+        ]);
+      allow delete: if isValidId(courseKey) &&
+        isSignedIn() &&
+        (existing().createdBy == request.auth.uid || isSystemAdmin());
+    }
+
+    // -------------------------------------------------------------------------
+    // Course Directors, Lecturers, Subject Assignments & Course Settings
+    // -------------------------------------------------------------------------
+    match /directors/{directorId} {
+      allow get: if isValidId(directorId) && isSignedIn() && (existing().createdBy == request.auth.uid || isSystemAdmin());
+      allow list: if isSignedIn() && (resource.data.createdBy == request.auth.uid || isSystemAdmin());
+      allow create: if isValidId(directorId) &&
+        isSignedIn() &&
+        isValidDirectorRecord(incoming(), directorId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(directorId) &&
+        isSignedIn() &&
+        (existing().createdBy == request.auth.uid || isSystemAdmin()) &&
+        isValidDirectorRecord(incoming(), directorId) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'title', 'nuit', 'email', 'phone', 'department',
+          'universityId', 'universityName', 'universityAcronym',
+          'facultyId', 'facultyName', 'courseId', 'courseName', 'academicDegree', 'updatedAt'
+        ]);
+      allow delete: if isValidId(directorId) &&
+        isSignedIn() &&
+        (existing().createdBy == request.auth.uid || isSystemAdmin());
+    }
+
+    match /lecturers/{lecturerId} {
+      allow get: if isValidId(lecturerId) && isSignedIn() && (existing().createdBy == request.auth.uid || isSystemAdmin());
+      allow list: if isSignedIn() && (resource.data.createdBy == request.auth.uid || isSystemAdmin());
+      allow create: if isValidId(lecturerId) &&
+        isSignedIn() &&
+        isValidLecturerRecord(incoming(), lecturerId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(lecturerId) &&
+        isSignedIn() &&
+        (existing().createdBy == request.auth.uid || isSystemAdmin()) &&
+        isValidLecturerRecord(incoming(), lecturerId) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'nuit', 'academicTitle', 'category', 'email', 'phone',
+          'department', 'assignedCourseCodes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(lecturerId) &&
+        isSignedIn() &&
+        (existing().createdBy == request.auth.uid || isSystemAdmin());
+    }
+
+    match /subjectAssignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && isSignedIn() && (existing().createdBy == request.auth.uid || isSystemAdmin());
+      allow list: if isSignedIn() && (resource.data.createdBy == request.auth.uid || isSystemAdmin());
+      allow create: if isValidId(assignmentId) &&
+        isSignedIn() &&
+        isValidSubjectAssignment(incoming(), assignmentId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(assignmentId) &&
+        isSignedIn() &&
+        (existing().createdBy == request.auth.uid || isSystemAdmin()) &&
+        isValidSubjectAssignment(incoming(), assignmentId) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'courseCode', 'courseName', 'semesterNumber', 'academicYear', 'turma',
+          'primaryLecturerId', 'primaryLecturerName', 'primaryLecturerCategory',
+          'primaryLecturerContact', 'assistantLecturerName', 'isLockedByDirector',
+          'assignedByDirector', 'updatedAt'
+        ]);
+      allow delete: if isValidId(assignmentId) &&
+        isSignedIn() &&
+        (existing().createdBy == request.auth.uid || isSystemAdmin());
+    }
+
+    match /courseSettings/{courseId} {
+      allow get: if isValidId(courseId) && isSignedIn() && (existing().createdBy == request.auth.uid || isSystemAdmin());
+      allow list: if isSignedIn() && (resource.data.createdBy == request.auth.uid || isSystemAdmin());
+      allow create: if isValidId(courseId) &&
+        isSignedIn() &&
+        isValidCourseSettings(incoming(), courseId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(courseId) &&
+        isSignedIn() &&
+        (existing().createdBy == request.auth.uid || isSystemAdmin()) &&
+        isValidCourseSettings(incoming(), courseId) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'courseName', 'degree', 'universityName', 'universityAcronym',
+          'facultyName', 'directorName', 'directorTitle', 'directorEmail', 'directorPhone',
+          'academicCalendarYear', 'updatedAt'
+        ]);
+      allow delete: if isValidId(courseId) &&
+        isSignedIn() &&
+        (existing().createdBy == request.auth.uid || isSystemAdmin());
     }
   }
 }

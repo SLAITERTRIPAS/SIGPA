@@ -1,4 +1,5 @@
 import { AcademicProvider, useAcademic } from './context/AcademicContext';
+import { LiveWeatherProvider } from './context/LiveWeatherContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginScreen } from './components/LoginScreen';
 import { StudentOnboarding } from './components/StudentOnboarding';
@@ -78,33 +79,35 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      {!isInstalled && !sessionAcknowledged ? (
-        <MandatoryInstallGate
-          isInstallable={isInstallable}
-          isCheckingInstallPrompt={isCheckingInstallPrompt}
-          isIOS={isIOS}
-          isAndroid={isAndroid}
-          isDesktop={isDesktop}
-          desktopOS={desktopOS}
-          isInIframe={isInIframe}
-          onInstall={install}
-          onAcknowledgeManualInstall={acknowledgeManualInstall}
-        />
-      ) : (
-        <AcademicProvider>
-          <AcademicRouter />
-          <PWAInstallButton
-            variant="floating"
+      <LiveWeatherProvider>
+        {!isInstalled && !sessionAcknowledged ? (
+          <MandatoryInstallGate
             isInstallable={isInstallable}
-            isInstalled={isInstalled}
+            isCheckingInstallPrompt={isCheckingInstallPrompt}
             isIOS={isIOS}
+            isAndroid={isAndroid}
             isDesktop={isDesktop}
             desktopOS={desktopOS}
+            isInIframe={isInIframe}
             onInstall={install}
+            onAcknowledgeManualInstall={acknowledgeManualInstall}
           />
-          <OfflineIndicator />
-        </AcademicProvider>
-      )}
+        ) : (
+          <AcademicProvider>
+            <AcademicRouter />
+            <PWAInstallButton
+              variant="floating"
+              isInstallable={isInstallable}
+              isInstalled={isInstalled}
+              isIOS={isIOS}
+              isDesktop={isDesktop}
+              desktopOS={desktopOS}
+              onInstall={install}
+            />
+            <OfflineIndicator />
+          </AcademicProvider>
+        )}
+      </LiveWeatherProvider>
     </ErrorBoundary>
   );
 }

@@ -878,3 +878,13 @@ export function buildAcademicAlerts(params: {
 
   return alerts;
 }
+
+export function isTransversalSubject(
+  courseCode?: string,
+  courseName?: string,
+  courseType?: string
+): boolean {
+  if (courseType === 'Transversal') return true;
+  const name = (courseName || '').toLowerCase();
+  return name.includes('transversal') || name.includes('tema transversal');
+}

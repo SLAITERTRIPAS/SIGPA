@@ -3,7 +3,7 @@ import { BookOpen, CheckCircle2, FileEdit, FileUp, Printer, Search } from 'lucid
 import { useAcademic } from '../context/AcademicContext';
 import { AppView, SubjectResult } from '../types/academic';
 import { getEnrolledSemesters, getLevelAndSemester } from '../utils/academicLevels';
-import { isBacklogSubjectAttempt } from '../utils/academicEngine';
+import { isBacklogSubjectAttempt, isTransversalSubject } from '../utils/academicEngine';
 import { GradeDeclarationImportModal } from './GradeDeclarationImportModal';
 import { DocumentHeader } from './DocumentHeader';
 import { InstitutionLogo } from './InstitutionLogo';
@@ -31,6 +31,9 @@ interface CadernetaRow {
   isBacklog?: boolean;
   subjectId?: string;
   canEditGrades: boolean;
+  courseType?: string;
+  isEnrollmentConfirmed: boolean;
+  isTransversal: boolean;
 }
 
 function extractFourDigitYear(value: unknown): string {
@@ -139,14 +142,21 @@ export function LevelCadernetaPanel({
     setSelectedSemesterNumber,
   } = useAcademic();
 
-  const levelInfo = getLevelAndSemester(selectedSemesterNumber, profile);
-
+  const [selectedLevelTab, setSelectedLevelTab] = useState<number | 'all'>('all');
   const [selectedYear, setSelectedYear] = useState<string>('all');
   const [searchInput, setSearchInput] = useState<string>('');
   const [appliedSearch, setAppliedSearch] = useState<string>('');
-  const [semesterScope, setSemesterScope] = useState<'level' | 'semester'>('level');
   const [showImportModal, setShowImportModal] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+
+  const availableLevels = useMemo(() => {
+    const lvls = new Set<number>();
+    for (const c of curriculum) {
+      lvls.add(Math.ceil(c.semesterNumber / 2));
+    }
+    if (lvls.size === 0) lvls.add(1);
+    return Array.from(lvls).sort((a, b) => a - b);
+  }, [curriculum]);
 
   const availableYears = useMemo(() => {
     const years = new Set<string>();
@@ -162,16 +172,17 @@ export function LevelCadernetaPanel({
   const rows = useMemo<CadernetaRow[]>(() => {
     if (!profile) return [];
 
-    const enrolledSemSet = new Set([
-      ...getEnrolledSemesters(semesters).map((s) => s.semesterNumber),
-      ...history.map((h) => h.semesterNumber),
-    ]);
-
-    const sem1 = (levelInfo.level - 1) * 2 + 1;
-    const sem2 = (levelInfo.level - 1) * 2 + 2;
-    const targetSemesters = (
-      semesterScope === 'level' ? [sem1, sem2] : [selectedSemesterNumber]
-    ).filter((n) => enrolledSemSet.has(n));
+    let targetSemesters: number[] = [];
+    if (selectedLevelTab === 'all') {
+      targetSemesters = Array.from(new Set(curriculum.map((c) => c.semesterNumber)));
+      if (targetSemesters.length === 0) {
+        targetSemesters = [1, 2, 3, 4, 5, 6, 7, 8];
+      }
+    } else {
+      const sem1 = (selectedLevelTab - 1) * 2 + 1;
+      const sem2 = (selectedLevelTab - 1) * 2 + 2;
+      targetSemesters = [sem1, sem2];
+    }
 
     const semesterYearMap = new Map<number, string>();
     const semesterStatusMap = new Map<number, string>();
@@ -208,8 +219,6 @@ export function LevelCadernetaPanel({
       );
     };
 
-    // Map all approved subjects across the entire academic record so backlog approvals
-    // automatically reflect their real completion year on the subject's caderneta row.
     const approvedYearByKey = new Map<string, { year: string; semesterNumber: number }>();
     const approvedYearByName = new Map<string, { year: string; semesterNumber: number }>();
 
@@ -276,10 +285,13 @@ export function LevelCadernetaPanel({
 
     const rowMap = new Map<string, CadernetaRow>();
 
-    // 1. Pre-populate from Curriculum for the selected level/semester(s)
+    // 1. Pre-populate from Curriculum for target semesters
     for (const c of curriculum) {
       if (!targetSemesters.includes(c.semesterNumber)) continue;
       const semYear = semesterYearMap.get(c.semesterNumber) || '';
+      const semStatus = semesterStatusMap.get(c.semesterNumber) || 'not_started';
+      const isEnrollmentConfirmed = semStatus === 'validated' || semStatus === 'closed';
+      const isTransversal = isTransversalSubject(c.code, c.name, c.courseType);
       const key = `${c.semesterNumber}_${c.code.toUpperCase()}_${c.name.toLowerCase()}`;
       rowMap.set(key, {
         key,
@@ -293,17 +305,20 @@ export function LevelCadernetaPanel({
         lecturerCategory: '',
         lecturerContact: '',
         mediaFreq: null,
-        obs: '',
+        obs: isTransversal ? (isEnrollmentConfirmed ? 'Participado' : 'Aguarda inscrição') : '',
         exameNormal: null,
         exameRecor: null,
         mediaFinal: null,
-        resultadoFinal: '',
-        completionYear: '',
+        resultadoFinal: isTransversal && isEnrollmentConfirmed ? 'Aprovado' : '',
+        completionYear: isTransversal && isEnrollmentConfirmed ? extractFourDigitYear(semYear) : '',
         canEditGrades: false,
+        courseType: c.courseType,
+        isEnrollmentConfirmed,
+        isTransversal,
       });
     }
 
-    // 2. Merge active/validated/closed SemesterSubjects
+    // 2. Merge SemesterSubjects
     for (const subj of subjects) {
       if (!targetSemesters.includes(subj.semesterNumber)) continue;
       const semYear = semesterYearMap.get(subj.semesterNumber) || '';
@@ -324,43 +339,60 @@ export function LevelCadernetaPanel({
         matchingKey ||
         `${subj.semesterNumber}_${subj.courseCode.toUpperCase()}_${subj.courseName.toLowerCase()}`;
 
-      const isBacklog = isBacklogSubjectAttempt(subj, curriculum, subjects, history);
+      const existing = matchingKey ? rowMap.get(matchingKey) : undefined;
+      const isEnrollmentConfirmed = semStatus === 'validated' || semStatus === 'closed';
+      const isTransversal = isTransversalSubject(
+        subj.courseCode,
+        subj.courseName,
+        existing?.courseType
+      );
+      const isBacklog = !isTransversal && isBacklogSubjectAttempt(subj, curriculum, subjects, history);
       const effectiveExam =
         subj.recurrenceExamGrade !== null
           ? subj.recurrenceExamGrade
           : subj.normalExamGrade !== null
             ? subj.normalExamGrade
             : subj.examGrade;
-      const effectiveMediaFreq = isBacklog ? null : subj.frequencyGrade;
-      const effectiveMediaFinal = isBacklog
-        ? effectiveExam !== null
-          ? Math.round(effectiveExam)
-          : null
-        : subj.finalGrade !== null
-          ? Math.round(subj.finalGrade)
-          : null;
+      const effectiveMediaFreq = isTransversal || isBacklog ? null : subj.frequencyGrade;
+      const effectiveMediaFinal = isTransversal
+        ? null
+        : isBacklog
+          ? effectiveExam !== null
+            ? Math.round(effectiveExam)
+            : null
+          : subj.finalGrade !== null
+            ? Math.round(subj.finalGrade)
+            : null;
 
-      const resultadoFinal: CadernetaRow['resultadoFinal'] = isBacklog
-        ? effectiveMediaFinal === null
-          ? ''
-          : effectiveMediaFinal >= 9.5
-            ? 'Aprovado'
-            : subj.recurrenceExamGrade === null && effectiveMediaFinal >= 7
-              ? 'Admitido a recorrência'
-              : 'Reprovado'
-        : subj.result === 'Pendente'
-          ? ''
-          : subj.result;
+      const resultadoFinal: CadernetaRow['resultadoFinal'] = isTransversal
+        ? isEnrollmentConfirmed
+          ? 'Aprovado'
+          : ''
+        : isBacklog
+          ? effectiveMediaFinal === null
+            ? ''
+            : effectiveMediaFinal >= 9.5
+              ? 'Aprovado'
+              : subj.recurrenceExamGrade === null && effectiveMediaFinal >= 7
+                ? 'Admitido a recorrência'
+                : 'Reprovado'
+          : subj.result === 'Pendente'
+            ? ''
+            : subj.result;
 
-      const obs = isBacklog
-        ? 'Em Atraso'
-        : computeObservation({
-            mediaFreq: effectiveMediaFreq,
-            exameNormal: subj.normalExamGrade,
-            exameRecor: subj.recurrenceExamGrade,
-            mediaFinal: effectiveMediaFinal,
-            resultadoFinal,
-          });
+      const obs = isTransversal
+        ? isEnrollmentConfirmed
+          ? 'Participado'
+          : 'Aguarda inscrição'
+        : isBacklog
+          ? 'Em Atraso'
+          : computeObservation({
+              mediaFreq: effectiveMediaFreq,
+              exameNormal: subj.normalExamGrade,
+              exameRecor: subj.recurrenceExamGrade,
+              mediaFinal: effectiveMediaFinal,
+              resultadoFinal,
+            });
 
       const completionYear =
         resultadoFinal === 'Aprovado'
@@ -385,18 +417,21 @@ export function LevelCadernetaPanel({
         lecturerContact: subj.lecturerContact || '',
         mediaFreq: effectiveMediaFreq,
         obs,
-        exameNormal: subj.normalExamGrade,
-        exameRecor: subj.recurrenceExamGrade,
+        exameNormal: isTransversal ? null : subj.normalExamGrade,
+        exameRecor: isTransversal ? null : subj.recurrenceExamGrade,
         mediaFinal: effectiveMediaFinal,
         resultadoFinal,
         completionYear,
         isBacklog,
         subjectId: subj.id,
-        canEditGrades,
+        canEditGrades: !isTransversal && canEditGrades,
+        courseType: existing?.courseType,
+        isEnrollmentConfirmed,
+        isTransversal,
       });
     }
 
-    // 3. Merge closed AcademicHistory entries if any aren't already represented with grades
+    // 3. Merge History
     for (const h of history) {
       if (!targetSemesters.includes(h.semesterNumber)) continue;
       const existingKey = Array.from(rowMap.keys()).find((k) => {
@@ -415,30 +450,45 @@ export function LevelCadernetaPanel({
       const key =
         existingKey ||
         `${h.semesterNumber}_${h.courseCode.toUpperCase()}_${h.courseName.toLowerCase()}`;
-      const isBacklog = isBacklogSubjectAttempt(h, curriculum, subjects, history);
-      const exameNormal = h.examGrade > 0 ? h.examGrade : existing?.exameNormal ?? null;
-      const effectiveMediaFreq = isBacklog ? null : h.frequencyGrade;
-      const effectiveMediaFinal = isBacklog
-        ? exameNormal !== null
-          ? Math.round(exameNormal)
-          : Math.round(h.finalGrade)
-        : Math.round(h.finalGrade);
-      const effectiveResult: CadernetaRow['resultadoFinal'] = isBacklog
-        ? effectiveMediaFinal >= 9.5
-          ? 'Aprovado'
-          : effectiveMediaFinal >= 7
-            ? 'Admitido a recorrência'
-            : 'Reprovado'
-        : h.result;
-      const obs = isBacklog
-        ? 'Em Atraso'
-        : computeObservation({
-            mediaFreq: effectiveMediaFreq,
-            exameNormal,
-            exameRecor: existing?.exameRecor ?? null,
-            mediaFinal: effectiveMediaFinal,
-            resultadoFinal: effectiveResult,
-          });
+      const isTransversal = isTransversalSubject(
+        h.courseCode,
+        h.courseName,
+        existing?.courseType
+      );
+      const isBacklog = !isTransversal && isBacklogSubjectAttempt(h, curriculum, subjects, history);
+      const exameNormal = isTransversal
+        ? null
+        : h.examGrade > 0
+          ? h.examGrade
+          : existing?.exameNormal ?? null;
+      const effectiveMediaFreq = isTransversal || isBacklog ? null : h.frequencyGrade;
+      const effectiveMediaFinal = isTransversal
+        ? null
+        : isBacklog
+          ? exameNormal !== null
+            ? Math.round(exameNormal)
+            : Math.round(h.finalGrade)
+          : Math.round(h.finalGrade);
+      const effectiveResult: CadernetaRow['resultadoFinal'] = isTransversal
+        ? 'Aprovado'
+        : isBacklog
+          ? effectiveMediaFinal !== null && effectiveMediaFinal >= 9.5
+            ? 'Aprovado'
+            : effectiveMediaFinal !== null && effectiveMediaFinal >= 7
+              ? 'Admitido a recorrência'
+              : 'Reprovado'
+          : h.result;
+      const obs = isTransversal
+        ? 'Participado'
+        : isBacklog
+          ? 'Em Atraso'
+          : computeObservation({
+              mediaFreq: effectiveMediaFreq,
+              exameNormal,
+              exameRecor: existing?.exameRecor ?? null,
+              mediaFinal: effectiveMediaFinal,
+              resultadoFinal: effectiveResult,
+            });
 
       const completionYear =
         effectiveResult === 'Aprovado'
@@ -464,13 +514,16 @@ export function LevelCadernetaPanel({
         mediaFreq: effectiveMediaFreq,
         obs,
         exameNormal,
-        exameRecor: existing?.exameRecor ?? null,
+        exameRecor: isTransversal ? null : existing?.exameRecor ?? null,
         mediaFinal: effectiveMediaFinal,
         resultadoFinal: effectiveResult,
         completionYear,
         isBacklog,
         subjectId: existing?.subjectId,
         canEditGrades: false,
+        courseType: existing?.courseType,
+        isEnrollmentConfirmed: true,
+        isTransversal,
       });
     }
 
@@ -517,12 +570,20 @@ export function LevelCadernetaPanel({
     semesters,
     subjects,
     history,
-    levelInfo.level,
-    selectedSemesterNumber,
-    semesterScope,
+    selectedLevelTab,
     selectedYear,
     appliedSearch,
   ]);
+
+  const groupedByLevel = useMemo(() => {
+    const map = new Map<number, CadernetaRow[]>();
+    for (const r of rows) {
+      const list = map.get(r.level) || [];
+      list.push(r);
+      map.set(r.level, list);
+    }
+    return map;
+  }, [rows]);
 
   if (!profile) return null;
 
@@ -533,110 +594,88 @@ export function LevelCadernetaPanel({
 
   const approvedCount = rows.filter((r) => r.resultadoFinal === 'Aprovado').length;
   const gradedRows = rows.filter((r) => r.mediaFinal !== null);
-  const levelAverage =
+  const overallAverage =
     gradedRows.length > 0
       ? gradedRows.reduce((sum, r) => sum + (r.mediaFinal ?? 0), 0) / gradedRows.length
       : null;
 
-  const sem1Num = (levelInfo.level - 1) * 2 + 1;
-  const sem2Num = (levelInfo.level - 1) * 2 + 2;
-  const levelSems = semesters.filter(
-    (s) => s.semesterNumber === sem1Num || s.semesterNumber === sem2Num
-  );
-  const confirmedLevelYears = Array.from(
-    new Set(
-      levelSems
-        .filter((s) => s.status === 'validated' || s.status === 'closed' || Boolean(s.enrollmentSlip))
-        .map((s) => s.enrollmentSlip?.academicYear || s.academicYear)
-        .filter(Boolean)
-    )
-  );
-  const fallbackLevelYears = Array.from(
-    new Set(levelSems.map((s) => s.academicYear).filter(Boolean))
-  );
-
   return (
-    <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+    <section className="bg-white border border-slate-200 rounded-xl overflow-hidden space-y-6">
       {/* Cabeçalho de Impressão */}
       <DocumentHeader
-        documentTitle={`Caderneta de Exames e Avaliações — ${levelInfo.level}º Nível`}
-        metaLine={`Estudante: ${profile.fullName} · Nº ${profile.studentNumber} · Caderneta do ${levelInfo.level}º Nível`}
+        documentTitle="Caderneta de Exames e Avaliações — Percurso Académico"
+        metaLine={`Estudante: ${profile.fullName} · Nº ${profile.studentNumber} · Organizado por Nível`}
         className="px-6 pt-5 mb-0"
       />
 
-      {/* Cabeçalho da Caderneta */}
+      {/* Cabeçalho Principal */}
       <div className="px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-center gap-3.5">
           <InstitutionLogo size="md" shape="circle" className="no-print" />
           <div>
             <h2 className="text-lg font-semibold text-slate-900 tracking-tight">
-              Caderneta de Exames e Avaliações — {levelInfo.level}º Nível ({levelInfo.level}º Ano)
+              Caderneta de Exames e Avaliações · Organizada por Nível
             </h2>
             <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {confirmedLevelYears.length > 0
-                ? `Ano Lectivo da Inscrição: ${confirmedLevelYears.join(' / ')} · `
-                : fallbackLevelYears.length > 0
-                  ? `Ano Lectivo previsto: ${fallbackLevelYears.join(' / ')} · `
-                  : ''}
               {rows.length} disciplinas listadas · {approvedCount} aprovadas
-              {levelAverage !== null ? ` · Média do nível: ${levelAverage.toFixed(2)} / 20` : ''}
+              {overallAverage !== null ? ` · Média global: ${overallAverage.toFixed(2)} / 20` : ''}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 no-print">
-          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-            <button
-              type="button"
-              onClick={() => setSemesterScope('level')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                semesterScope === 'level'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Todo o {levelInfo.level}º Nível
-            </button>
-            <button
-              type="button"
-              onClick={() => setSemesterScope('semester')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                semesterScope === 'semester'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {levelInfo.semInLevel}º Semestre ({selectedSemesterNumber}º)
-            </button>
-          </div>
-
           <button
             type="button"
             onClick={() => window.print()}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Imprimir</span>
+            <span>Imprimir Caderneta</span>
           </button>
         </div>
       </div>
 
-      {/* Barra de Filtro: Ano Lectivo + Buscar (alinhado ao modelo da caderneta) */}
-      <form
-        onSubmit={handleSearchSubmit}
-        className="px-6 py-3.5 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 no-print"
-      >
-        <div className="flex flex-wrap items-center gap-2.5">
+      {/* Seletor de Nível (Abas Limpas) e Filtro de Ano / Busca */}
+      <div className="px-6 py-3.5 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 no-print">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSelectedLevelTab('all')}
+            className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+              selectedLevelTab === 'all'
+                ? 'bg-[#0b4b75] text-white shadow-sm'
+                : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            Todos os Níveis
+          </button>
+          {availableLevels.map((lvl) => (
+            <button
+              key={lvl}
+              type="button"
+              onClick={() => setSelectedLevelTab(lvl)}
+              className={`px-3.5 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer ${
+                selectedLevelTab === lvl
+                  ? 'bg-[#0b4b75] text-white shadow-sm'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              {lvl}º Nível ({lvl}º Ano)
+            </button>
+          ))}
+        </div>
+
+        <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-2">
           <select
             value={selectedYear}
             onChange={(e) => setSelectedYear(e.target.value)}
             aria-label="Ano Lectivo"
-            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-800"
+            className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
           >
-            <option value="all">Todos os Anos Lectivos</option>
+            <option value="all">Todos os Anos</option>
             {availableYears.map((yr) => (
               <option key={yr} value={yr}>
-                Ano Lectivo de {yr}
+                Ano {yr}
               </option>
             ))}
           </select>
@@ -648,61 +687,34 @@ export function LevelCadernetaPanel({
               setSearchInput(e.target.value);
               if (!e.target.value.trim()) setAppliedSearch('');
             }}
-            placeholder="Filtrar disciplina..."
-            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-800 w-52 sm:w-64"
+            placeholder="Pesquisar cadeira..."
+            className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-800 w-44 sm:w-56"
           />
 
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg cursor-pointer"
           >
-            <span>Buscar</span>
+            <span>Filtrar</span>
             <Search className="w-3.5 h-3.5" />
           </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setImportNotice(null);
-              setShowImportModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-900 hover:bg-blue-950 rounded-lg whitespace-nowrap cursor-pointer"
-          >
-            <FileUp className="w-3.5 h-3.5" />
-            <span>Importar Declaração de Notas</span>
-          </button>
-
-          {onNavigate && (
-            <button
-              type="button"
-              onClick={() => onNavigate('grades')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-900 bg-white border border-blue-900/20 hover:bg-blue-50 rounded-lg whitespace-nowrap cursor-pointer"
-            >
-              <FileEdit className="w-3.5 h-3.5" />
-              <span>Ver Pauta e Ficheiros</span>
-            </button>
-          )}
-        </div>
-      </form>
+        </form>
+      </div>
 
       {importNotice && (
-        <div className="mx-6 mt-4 p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-medium text-emerald-800 flex items-center gap-2 no-print">
+        <div className="mx-6 p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-medium text-emerald-800 flex items-center gap-2 no-print">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{importNotice}</span>
         </div>
       )}
 
-      {/* Tabela da Caderneta */}
+      {/* Conteúdo da Caderneta Organizado por Nível */}
       {rows.length === 0 ? (
-        <div className="p-10 text-center space-y-3">
+        <div className="p-12 text-center space-y-3">
           <BookOpen className="w-8 h-8 text-slate-300 mx-auto" />
-          <p className="text-sm font-medium text-slate-800">
-            Sem disciplinas registadas para o {levelInfo.level}º Nível
-          </p>
+          <p className="text-sm font-medium text-slate-800">Sem disciplinas registadas</p>
           <p className="text-xs text-slate-500 max-w-md mx-auto">
-            Carregue ou adicione as cadeiras deste nível no Plano Curricular para visualizar a caderneta completa.
+            Carregue o plano curricular ou importe uma declaração de notas para visualizar a caderneta organizada.
           </p>
           {onNavigate && (
             <button
@@ -715,168 +727,208 @@ export function LevelCadernetaPanel({
           )}
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700">
-                <th className="py-3 px-4 border-r border-slate-200/70">Disciplina</th>
-                <th className="py-3 px-3 text-center border-r border-slate-200/70">Nível</th>
-                <th className="py-3 px-3 text-center border-r border-slate-200/70">Média Freq</th>
-                <th className="py-3 px-3 border-r border-slate-200/70">Obs.</th>
-                <th className="py-3 px-3 text-center border-r border-slate-200/70">Exame Normal</th>
-                <th className="py-3 px-3 text-center border-r border-slate-200/70">Exame Recor.</th>
-                <th className="py-3 px-3 text-center border-r border-slate-200/70">Média Final</th>
-                <th className="py-3 px-4 border-r border-slate-200/70">Resultado Final</th>
-                <th className="py-3 px-3 text-center whitespace-nowrap">Ano de Conclusão</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 text-sm">
-              {rows.map((row) => {
-                const freqText = formatGradeCell(row.mediaFreq);
-                const normalText = formatGradeCell(row.exameNormal);
-                const recorText = formatGradeCell(row.exameRecor);
-                const finalText =
-                  row.mediaFinal !== null && !Number.isNaN(row.mediaFinal)
-                    ? String(Math.round(row.mediaFinal))
-                    : '';
+        <div className="px-6 pb-8 space-y-8">
+          {Array.from(groupedByLevel.entries()).map(([lvl, lvlRows]) => {
+            const lvlApproved = lvlRows.filter((r) => r.resultadoFinal === 'Aprovado').length;
+            const lvlGraded = lvlRows.filter((r) => r.mediaFinal !== null);
+            const lvlAvg =
+              lvlGraded.length > 0
+                ? lvlGraded.reduce((sum, r) => sum + (r.mediaFinal ?? 0), 0) / lvlGraded.length
+                : null;
 
-                const freqFailed = row.mediaFreq !== null && row.mediaFreq < 10;
-                const normalFailed = row.exameNormal !== null && row.exameNormal < 10;
-                const recorFailed = row.exameRecor !== null && row.exameRecor < 10;
-                const finalFailed = row.mediaFinal !== null && row.mediaFinal < 9.5;
+            return (
+              <div key={lvl} className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+                {/* Cabeçalho do Nível */}
+                <div className="px-5 py-3.5 bg-slate-100 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="w-7 h-7 rounded-lg bg-[#0b4b75] text-white flex items-center justify-center font-bold text-xs font-mono">
+                      {lvl}
+                    </span>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      {lvl}º Nível ({lvl}º Ano Académico)
+                    </h3>
+                  </div>
+                  <span className="text-xs font-mono text-slate-600">
+                    {lvlRows.length} disciplinas · {lvlApproved} aprovadas
+                    {lvlAvg !== null ? ` · Média: ${lvlAvg.toFixed(2)} / 20` : ''}
+                  </span>
+                </div>
 
-                const semInLvl = row.semesterNumber % 2 === 1 ? '1º Sem.' : '2º Sem.';
+                {/* Tabela do Nível */}
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50/70 font-semibold text-slate-700">
+                        <th className="py-2.5 px-4 border-r border-slate-200/70">Disciplina</th>
+                        <th className="py-2.5 px-3 text-center border-r border-slate-200/70">Média Freq</th>
+                        <th className="py-2.5 px-3 border-r border-slate-200/70">Obs.</th>
+                        <th className="py-2.5 px-3 text-center border-r border-slate-200/70">Exame Normal</th>
+                        <th className="py-2.5 px-3 text-center border-r border-slate-200/70">Exame Recor.</th>
+                        <th className="py-2.5 px-3 text-center border-r border-slate-200/70">Média Final</th>
+                        <th className="py-2.5 px-4 border-r border-slate-200/70">Resultado</th>
+                        <th className="py-2.5 px-3 text-center whitespace-nowrap">Conclusão</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 text-xs">
+                      {lvlRows.map((row) => {
+                        const isTransversal = row.isTransversal;
+                        const isTransversalConfirmed = isTransversal && row.isEnrollmentConfirmed;
+                        const freqText = isTransversal
+                          ? isTransversalConfirmed
+                            ? 'Participado'
+                            : '—'
+                          : formatGradeCell(row.mediaFreq);
+                        const normalText = isTransversal
+                          ? isTransversalConfirmed
+                            ? 'Participado'
+                            : '—'
+                          : formatGradeCell(row.exameNormal);
+                        const recorText = isTransversal ? '—' : formatGradeCell(row.exameRecor);
+                        const finalText = isTransversal
+                          ? isTransversalConfirmed
+                            ? 'Participado'
+                            : '—'
+                          : row.mediaFinal !== null && !Number.isNaN(row.mediaFinal)
+                            ? String(Math.round(row.mediaFinal))
+                            : '';
 
-                return (
-                  <tr
-                    key={row.key}
-                    onClick={() => {
-                      if (row.canEditGrades && onNavigate) {
-                        setSelectedSemesterNumber(row.semesterNumber);
-                        onNavigate('grades');
-                      }
-                    }}
-                    className={`hover:bg-slate-50/90 transition-colors ${
-                      row.canEditGrades && onNavigate ? 'cursor-pointer' : ''
-                    }`}
-                  >
-                    <td className="py-2.5 px-4 border-r border-slate-200/60">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="font-medium text-slate-900">{row.courseName}</p>
-                        {row.isBacklog && (
-                          <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-900 rounded uppercase">
-                            Atraso · 100% Exame
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] font-mono text-slate-500">
-                        {row.courseCode} · {semInLvl} · {row.credits} Créd.
-                      </p>
-                      <LecturerContactInfo
-                        lecturerName={row.lecturerName}
-                        lecturerCategory={row.lecturerCategory}
-                        lecturerContact={row.lecturerContact}
-                        compact
-                        onAssignClick={
-                          onNavigate
-                            ? () => {
+                        const freqFailed = !isTransversal && row.mediaFreq !== null && row.mediaFreq < 10;
+                        const normalFailed = !isTransversal && row.exameNormal !== null && row.exameNormal < 10;
+                        const recorFailed = !isTransversal && row.exameRecor !== null && row.exameRecor < 10;
+                        const finalFailed = !isTransversal && row.mediaFinal !== null && row.mediaFinal < 9.5;
+                        const semInLvl = row.semesterNumber % 2 === 1 ? '1º Sem.' : '2º Sem.';
+                        const effectiveResult = isTransversal
+                          ? isTransversalConfirmed
+                            ? 'Aprovado'
+                            : ''
+                          : row.resultadoFinal;
+
+                        return (
+                          <tr
+                            key={row.key}
+                            onClick={() => {
+                              if (row.canEditGrades && onNavigate) {
                                 setSelectedSemesterNumber(row.semesterNumber);
-                                onNavigate('subjects');
+                                onNavigate('grades');
                               }
-                            : undefined
-                        }
-                        className="mt-1"
-                      />
-                    </td>
+                            }}
+                            className={`hover:bg-slate-50/90 transition-colors ${
+                              row.canEditGrades && onNavigate ? 'cursor-pointer' : ''
+                            }`}
+                          >
+                            <td className="py-2.5 px-4 border-r border-slate-200/60">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="font-semibold text-slate-900">{row.courseName}</p>
+                                {isTransversal && (
+                                  <span className="px-1.5 py-0.5 text-[9px] font-semibold bg-blue-100 text-blue-900 rounded uppercase">
+                                    Transversal
+                                  </span>
+                                )}
+                                {row.isBacklog && !isTransversal && (
+                                  <span className="px-1.5 py-0.5 text-[9px] font-semibold bg-amber-100 text-amber-900 rounded uppercase">
+                                    Atraso
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] font-mono text-slate-500">
+                                {row.courseCode} · {semInLvl} · {row.credits} Créd.
+                              </p>
+                              <LecturerContactInfo
+                                lecturerName={row.lecturerName}
+                                lecturerCategory={row.lecturerCategory}
+                                lecturerContact={row.lecturerContact}
+                                compact
+                                onAssignClick={
+                                  onNavigate
+                                    ? () => {
+                                        setSelectedSemesterNumber(row.semesterNumber);
+                                        onNavigate('subjects');
+                                      }
+                                    : undefined
+                                }
+                                className="mt-1"
+                              />
+                            </td>
 
-                    <td className="py-2.5 px-3 text-center font-mono tabular-nums text-slate-800 border-r border-slate-200/60">
-                      {row.level}
-                    </td>
+                            <td
+                              className={`py-2.5 px-3 text-center font-mono tabular-nums font-medium border-r border-slate-200/60 ${
+                                freqFailed ? 'text-red-600' : 'text-slate-900'
+                              }`}
+                            >
+                              {row.isBacklog && !isTransversal ? '—' : freqText}
+                            </td>
 
-                    <td
-                      className={`py-2.5 px-3 text-center font-mono tabular-nums font-medium border-r border-slate-200/60 ${
-                        freqFailed ? 'text-red-600' : 'text-slate-900'
-                      }`}
-                    >
-                      {row.isBacklog ? (
-                        <span className="text-slate-300" title="Cadeira em atraso: sem nota de frequência">
-                          —
-                        </span>
-                      ) : (
-                        freqText
-                      )}
-                    </td>
+                            <td className="py-2.5 px-3 text-slate-800 border-r border-slate-200/60 whitespace-nowrap">
+                              {isTransversal ? (
+                                isTransversalConfirmed ? (
+                                  <span className="text-slate-800 font-medium">Participado</span>
+                                ) : (
+                                  <span className="text-slate-400 italic">Aguarda inscrição</span>
+                                )
+                              ) : (
+                                row.obs
+                              )}
+                            </td>
 
-                    <td className="py-2.5 px-3 text-slate-800 border-r border-slate-200/60 whitespace-nowrap">
-                      {row.obs}
-                    </td>
+                            <td
+                              className={`py-2.5 px-3 text-center font-mono tabular-nums font-medium border-r border-slate-200/60 ${
+                                normalFailed ? 'text-red-600' : 'text-slate-900'
+                              }`}
+                            >
+                              {normalText}
+                            </td>
 
-                    <td
-                      className={`py-2.5 px-3 text-center font-mono tabular-nums font-medium border-r border-slate-200/60 ${
-                        normalFailed ? 'text-red-600' : 'text-slate-900'
-                      }`}
-                    >
-                      {normalText}
-                    </td>
+                            <td
+                              className={`py-2.5 px-3 text-center font-mono tabular-nums font-medium border-r border-slate-200/60 ${
+                                recorFailed ? 'text-red-600' : 'text-slate-900'
+                              }`}
+                            >
+                              {recorText}
+                            </td>
 
-                    <td
-                      className={`py-2.5 px-3 text-center font-mono tabular-nums font-medium border-r border-slate-200/60 ${
-                        recorFailed ? 'text-red-600' : 'text-slate-900'
-                      }`}
-                    >
-                      {recorText}
-                    </td>
+                            <td
+                              className={`py-2.5 px-3 text-center font-mono tabular-nums font-semibold border-r border-slate-200/60 ${
+                                finalFailed ? 'text-red-600' : 'text-slate-900'
+                              }`}
+                            >
+                              {finalText}
+                            </td>
 
-                    <td
-                      className={`py-2.5 px-3 text-center font-mono tabular-nums font-semibold border-r border-slate-200/60 ${
-                        finalFailed ? 'text-red-600' : 'text-slate-900'
-                      }`}
-                    >
-                      {finalText}
-                    </td>
+                            <td className="py-2.5 px-4 whitespace-nowrap font-medium border-r border-slate-200/60">
+                              {effectiveResult === 'Aprovado' && (
+                                <span className="text-emerald-700 font-bold">
+                                  {isTransversal ? 'Participado (Aprovado)' : 'Aprovado'}
+                                </span>
+                              )}
+                              {effectiveResult === 'Reprovado' && (
+                                <span className="text-red-700 font-semibold">Reprovado</span>
+                              )}
+                              {effectiveResult === 'Admitido a recorrência' && (
+                                <span className="text-amber-700 font-semibold">Admitido a recorrência</span>
+                              )}
+                              {isTransversal && !isTransversalConfirmed && (
+                                <span className="text-slate-500 font-medium">Pendente</span>
+                              )}
+                            </td>
 
-                    <td className="py-2.5 px-4 whitespace-nowrap font-medium border-r border-slate-200/60">
-                      {row.resultadoFinal === 'Aprovado' && (
-                        <span className="text-emerald-700">Aprovado</span>
-                      )}
-                      {row.resultadoFinal === 'Reprovado' && (
-                        <span className="text-red-700">Reprovado</span>
-                      )}
-                      {row.resultadoFinal === 'Admitido a recorrência' && (
-                        <span className="text-amber-700">Admitido a recorrência</span>
-                      )}
-                    </td>
-
-                    <td
-                      className="py-2.5 px-3 text-center font-mono tabular-nums whitespace-nowrap"
-                      title={
-                        row.completionYear
-                          ? row.completionNote
-                            ? `${row.completionNote} (${row.completionYear})`
-                            : `Cadeira concluída no ano ${row.completionYear}`
-                          : 'Ainda não concluída'
-                      }
-                    >
-                      {row.completionYear ? (
-                        <div className="flex flex-col items-center leading-tight">
-                          <span className="text-sm font-semibold text-emerald-700">
-                            {row.completionYear}
-                          </span>
-                          {row.completionNote && (
-                            <span className="text-[10px] font-sans text-slate-500">
-                              {row.completionNote}
-                            </span>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="text-slate-300">—</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                            <td className="py-2.5 px-3 text-center font-mono tabular-nums whitespace-nowrap">
+                              {row.completionYear ? (
+                                <span className="font-semibold text-emerald-700">
+                                  {row.completionYear}
+                                </span>
+                              ) : (
+                                <span className="text-slate-300">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 

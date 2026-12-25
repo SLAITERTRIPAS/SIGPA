@@ -24,6 +24,9 @@ import {
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
 import {
+  buildQueryLookupIdentifiers,
+  buildStudentLookupIdentifiers,
+  computeAuthLookupToken,
   findStudentCredentialByIdentifier,
   getStudentCredential,
   hashPassword,
@@ -35,8 +38,10 @@ import {
   verifyPassword,
 } from '../utils/studentAuth';
 import {
+  findLocalWorkspaceByIdentifier,
   findLocalWorkspaceByStudentNumber,
   getActiveLocalStudentUid,
+  listAllLocalWorkspaces,
   loadCustomCoursePlansLocal,
   loadCustomUniversitiesLocal,
   loadLocalWorkspace,
@@ -325,6 +330,9 @@ interface AcademicContextValue {
   ) => void;
   getCourseCurriculumPlan: (courseId?: string, courseName?: string) => StoredCoursePlan | null;
   getLevelPerformanceReport: (level: number) => LevelPerformanceReport;
+  dbConnected: boolean;
+  dbSyncing: boolean;
+  syncAllDataToFirestore: () => Promise<{ syncedCount: number }>;
 }
 
 const AcademicContext = createContext<AcademicContextValue | null>(null);
@@ -479,6 +487,87 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
   });
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
+  const [dbSyncing, setDbSyncing] = useState(false);
+  const dbConnected = Boolean(firebaseUser);
+
+  const maskEmailForHint = useCallback((emailValue: string): string => {
+    const parts = (emailValue || '').trim().split('@');
+    if (parts.length !== 2) return emailValue;
+    const localPart = parts[0];
+    const domain = parts[1];
+    const masked =
+      localPart.length <= 2
+        ? `${localPart[0] || '*'}*`
+        : `${localPart[0]}•••${localPart[localPart.length - 1]}`;
+    return `${masked}@${domain}`;
+  }, []);
+
+  const reconcileLocalRegistryFromWorkspaces = useCallback(() => {
+    const workspaces = listAllLocalWorkspaces();
+    for (const item of workspaces) {
+      const p = item.workspace.profile;
+      if (!p || !p.studentNumber) continue;
+      const normCode = p.studentNumber.trim().toUpperCase();
+      if (!normCode) continue;
+      saveStudentCredential({
+        studentNumber: normCode,
+        passwordHash: p.passwordHash || '',
+        fullName: p.fullName || '',
+        email: p.email || '',
+        phone: p.phone || '',
+        idDocumentNumber: p.idDocumentNumber || '',
+        uid: p.uid || item.uid,
+        courseName: p.courseName || '',
+        universityAcronym: p.universityAcronym || '',
+        lastLoginAt: item.workspace.updatedAt || new Date().toISOString(),
+      });
+    }
+  }, []);
+
+  const publishStudentAuthIndex = useCallback(
+    async (
+      ownerUid: string,
+      student: {
+        studentNumber: string;
+        email: string;
+        phone?: string;
+        idDocumentNumber?: string;
+        courseName?: string;
+        universityAcronym?: string;
+      },
+      rawPassword: string,
+      authProvider: 'password' | 'google'
+    ) => {
+      if (!ownerUid || !rawPassword || !student.email || !student.email.includes('@')) return;
+      const cleanCode = (student.studentNumber || '').trim().toUpperCase().slice(0, 40);
+      if (cleanCode.length < 2) return;
+      const lookupKeys = buildStudentLookupIdentifiers(student);
+      await Promise.all(
+        lookupKeys.map(async (key) => {
+          try {
+            const tokenId = await computeAuthLookupToken(key, rawPassword);
+            await setDoc(doc(db, 'studentAuthIndex', tokenId), {
+              ownerUid,
+              studentNumber: cleanCode,
+              loginEmail: student.email.trim().toLowerCase().slice(0, 150),
+              authProvider,
+              courseName: (student.courseName || '').trim().slice(0, 180),
+              universityAcronym: (student.universityAcronym || '').trim().slice(0, 24),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Non-blocking best-effort cross-device index write
+          }
+        })
+      );
+    },
+    []
+  );
+
+  useEffect(() => {
+    reconcileLocalRegistryFromWorkspaces();
+  }, [reconcileLocalRegistryFromWorkspaces]);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (fbUser) => {
@@ -568,10 +657,6 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
 
   const loadCustomCatalog = useCallback(async () => {
     const localUnivs = loadCustomUniversitiesLocal();
-    if (!auth.currentUser) {
-      setCustomUniversities(localUnivs);
-      return;
-    }
     try {
       const univSnap = await getDocs(
         query(collection(db, 'universities'), where('isActive', '==', true), limit(50))
@@ -636,15 +721,486 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       }
       setCustomUniversities(merged);
     } catch (err) {
-      console.warn('Universities catalog read quota or permission issue:', err);
+      console.warn('Universities catalog read issue:', err);
       setCustomUniversities(localUnivs);
     }
   }, []);
+
+  const loadCurriculumPlansFromFirestore = useCallback(async () => {
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'curriculumPlans'), where('isActive', '==', true), limit(100))
+      );
+      if (snap.empty) return;
+      const fromDb: Record<string, StoredCoursePlan> = {};
+      snap.forEach((d) => {
+        const data = d.data();
+        const key = sanitizeId(String(data.courseKey || d.id));
+        if (!key) return;
+        fromDb[key] = {
+          courseKey: key,
+          courseName: String(data.courseName || ''),
+          universityAcronym: data.universityAcronym ? String(data.universityAcronym) : undefined,
+          sourceFileName: data.sourceFileName ? String(data.sourceFileName) : undefined,
+          updatedAt:
+            (data.updatedAt as { toDate?: () => Date } | undefined)?.toDate?.().toISOString() ||
+            new Date().toISOString(),
+          courses: Array.isArray(data.courses) ? (data.courses as StoredCoursePlanItem[]) : [],
+        };
+      });
+      setCustomCoursePlans((prev) => {
+        const merged = { ...prev, ...fromDb };
+        saveCustomCoursePlansLocal(merged);
+        return merged;
+      });
+    } catch (err) {
+      console.warn('Curriculum plans read issue:', err);
+    }
+  }, []);
+
+  const persistCurriculumPlanToDb = useCallback(
+    async (entry: StoredCoursePlan, ownerUid: string) => {
+      const safeKey = sanitizeId(entry.courseKey || entry.courseName) || 'custom_course';
+      const payload: Record<string, unknown> = {
+        courseKey: safeKey,
+        courseName: (entry.courseName || 'Curso').trim().slice(0, 180),
+        courses: (entry.courses || []).slice(0, 120),
+        isActive: true,
+        createdBy: ownerUid,
+        updatedAt: serverTimestamp(),
+      };
+      if (entry.universityAcronym) {
+        payload.universityAcronym = String(entry.universityAcronym).trim().slice(0, 24);
+      }
+      if (entry.sourceFileName) {
+        payload.sourceFileName = String(entry.sourceFileName).trim().slice(0, 180);
+      }
+      await setDoc(doc(db, 'curriculumPlans', safeKey), payload);
+    },
+    []
+  );
+
+  const persistDirectorToDb = useCallback(
+    async (director: CourseDirectorProfile, ownerUid: string) => {
+      const safeId = sanitizeId(director.id || `dir_${director.nuit || Date.now()}`);
+      const payload: Record<string, unknown> = {
+        id: safeId,
+        fullName: (director.fullName || 'Diretor de Curso').trim().slice(0, 160),
+        nuit: (director.nuit || '').replace(/\s+/g, '').slice(0, 30),
+        email: (director.email || '').trim().slice(0, 150),
+        createdBy: ownerUid,
+        updatedAt: serverTimestamp(),
+      };
+      if (director.title) payload.title = director.title.trim().slice(0, 100);
+      if (director.phone) payload.phone = director.phone.trim().slice(0, 40);
+      if (director.department) payload.department = director.department.trim().slice(0, 160);
+      if (director.universityId) payload.universityId = sanitizeId(director.universityId);
+      if (director.universityName) payload.universityName = director.universityName.trim().slice(0, 180);
+      if (director.universityAcronym) payload.universityAcronym = director.universityAcronym.trim().slice(0, 24);
+      if (director.facultyId) payload.facultyId = sanitizeId(director.facultyId);
+      if (director.facultyName) payload.facultyName = director.facultyName.trim().slice(0, 180);
+      if (director.courseId) payload.courseId = sanitizeId(director.courseId);
+      if (director.courseName) payload.courseName = director.courseName.trim().slice(0, 180);
+      if (director.academicDegree) payload.academicDegree = director.academicDegree.trim().slice(0, 60);
+      await setDoc(doc(db, 'directors', safeId), payload);
+    },
+    []
+  );
+
+  const persistLecturerToDb = useCallback(
+    async (lecturer: LecturerRecord, ownerUid: string) => {
+      const safeId = sanitizeId(lecturer.id || `lec_${Date.now()}`);
+      const payload: Record<string, unknown> = {
+        id: safeId,
+        fullName: (lecturer.fullName || 'Docente').trim().slice(0, 160),
+        createdBy: ownerUid,
+        updatedAt: serverTimestamp(),
+      };
+      if (lecturer.nuit) payload.nuit = lecturer.nuit.trim().slice(0, 30);
+      if (lecturer.academicTitle) payload.academicTitle = lecturer.academicTitle.trim().slice(0, 80);
+      if (lecturer.category) payload.category = lecturer.category.trim().slice(0, 80);
+      if (lecturer.email) payload.email = lecturer.email.trim().slice(0, 150);
+      if (lecturer.phone) payload.phone = lecturer.phone.trim().slice(0, 40);
+      if (lecturer.department) payload.department = lecturer.department.trim().slice(0, 160);
+      if (Array.isArray(lecturer.assignedCourseCodes)) {
+        payload.assignedCourseCodes = lecturer.assignedCourseCodes.slice(0, 50);
+      }
+      await setDoc(doc(db, 'lecturers', safeId), payload);
+    },
+    []
+  );
+
+  const persistAssignmentToDb = useCallback(
+    async (assignment: SubjectLecturerAssignment, ownerUid: string) => {
+      const safeId = sanitizeId(assignment.id || `asg_${assignment.courseCode}`);
+      const payload: Record<string, unknown> = {
+        id: safeId,
+        courseCode: (assignment.courseCode || 'DISC').trim().toUpperCase().slice(0, 40),
+        courseName: (assignment.courseName || 'Disciplina').trim().slice(0, 180),
+        semesterNumber: Math.min(20, Math.max(1, Math.round(Number(assignment.semesterNumber) || 1))),
+        primaryLecturerName: (assignment.primaryLecturerName || 'Docente').trim().slice(0, 160),
+        createdBy: ownerUid,
+        updatedAt: serverTimestamp(),
+      };
+      if (assignment.academicYear) payload.academicYear = assignment.academicYear.trim().slice(0, 30);
+      if (assignment.turma) payload.turma = assignment.turma.trim().slice(0, 60);
+      if (assignment.primaryLecturerId) payload.primaryLecturerId = sanitizeId(assignment.primaryLecturerId);
+      if (assignment.primaryLecturerCategory) payload.primaryLecturerCategory = assignment.primaryLecturerCategory.trim().slice(0, 80);
+      if (assignment.primaryLecturerContact) payload.primaryLecturerContact = assignment.primaryLecturerContact.trim().slice(0, 120);
+      if (assignment.assistantLecturerName) payload.assistantLecturerName = assignment.assistantLecturerName.trim().slice(0, 160);
+      if (typeof assignment.isLockedByDirector === 'boolean') payload.isLockedByDirector = assignment.isLockedByDirector;
+      if (assignment.assignedByDirector) payload.assignedByDirector = assignment.assignedByDirector.trim().slice(0, 160);
+      await setDoc(doc(db, 'subjectAssignments', safeId), payload);
+    },
+    []
+  );
+
+  const persistCourseSettingsToDb = useCallback(
+    async (settings: CourseManagementData, ownerUid: string) => {
+      const safeCourseId = sanitizeId(settings.courseId || settings.courseName || 'default_course');
+      const payload: Record<string, unknown> = {
+        courseId: safeCourseId,
+        createdBy: ownerUid,
+        updatedAt: serverTimestamp(),
+      };
+      if (settings.courseName) payload.courseName = settings.courseName.trim().slice(0, 180);
+      if (settings.degree) payload.degree = settings.degree.trim().slice(0, 80);
+      if (settings.universityName) payload.universityName = settings.universityName.trim().slice(0, 180);
+      if (settings.universityAcronym) payload.universityAcronym = settings.universityAcronym.trim().slice(0, 24);
+      if (settings.facultyName) payload.facultyName = settings.facultyName.trim().slice(0, 180);
+      if (settings.directorName) payload.directorName = settings.directorName.trim().slice(0, 160);
+      if (settings.directorTitle) payload.directorTitle = settings.directorTitle.trim().slice(0, 100);
+      if (settings.directorEmail) payload.directorEmail = settings.directorEmail.trim().slice(0, 150);
+      if (settings.directorPhone) payload.directorPhone = settings.directorPhone.trim().slice(0, 40);
+      if (settings.academicCalendarYear) payload.academicCalendarYear = settings.academicCalendarYear.trim().slice(0, 30);
+      await setDoc(doc(db, 'courseSettings', safeCourseId), payload);
+    },
+    []
+  );
+
+  const loadInstitutionalDataFromFirestore = useCallback(async (ownerUid: string) => {
+    const isAdminEmail =
+      auth.currentUser?.emailVerified &&
+      auth.currentUser?.email?.toLowerCase() === 'slaitertripas@gmail.com';
+    try {
+      const dirQ = isAdminEmail
+        ? query(collection(db, 'directors'), limit(100))
+        : query(collection(db, 'directors'), where('createdBy', '==', ownerUid), limit(100));
+      const dirSnap = await getDocs(dirQ);
+      if (!dirSnap.empty) {
+        const dbDirs: CourseDirectorProfile[] = dirSnap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            fullName: String(data.fullName || ''),
+            title: String(data.title || 'Diretor de Curso'),
+            nuit: String(data.nuit || ''),
+            email: String(data.email || ''),
+            phone: String(data.phone || ''),
+            department: String(data.department || ''),
+            universityId: data.universityId ? String(data.universityId) : '',
+            universityName: data.universityName ? String(data.universityName) : '',
+            universityAcronym: data.universityAcronym ? String(data.universityAcronym) : '',
+            facultyId: data.facultyId ? String(data.facultyId) : '',
+            facultyName: data.facultyName ? String(data.facultyName) : '',
+            courseId: data.courseId ? String(data.courseId) : '',
+            courseName: data.courseName ? String(data.courseName) : '',
+            academicDegree: data.academicDegree ? String(data.academicDegree) : '',
+          };
+        });
+        setRegisteredDirectors((prev) => {
+          const merged = [...dbDirs];
+          for (const localDir of prev) {
+            if (!merged.some((d) => d.id === localDir.id || (localDir.nuit && d.nuit === localDir.nuit))) {
+              merged.push(localDir);
+            }
+          }
+          try {
+            localStorage.setItem(REGISTERED_DIRECTORS_STORAGE_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+      }
+    } catch (err) {
+      console.warn('Directors read issue:', err);
+    }
+
+    try {
+      const lecQ = isAdminEmail
+        ? query(collection(db, 'lecturers'), limit(150))
+        : query(collection(db, 'lecturers'), where('createdBy', '==', ownerUid), limit(150));
+      const lecSnap = await getDocs(lecQ);
+      if (!lecSnap.empty) {
+        const dbLecs: LecturerRecord[] = lecSnap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            fullName: String(data.fullName || ''),
+            nuit: String(data.nuit || ''),
+            academicTitle: (data.academicTitle ? String(data.academicTitle) : 'Mestre') as LecturerRecord['academicTitle'],
+            category: (data.category ? String(data.category) : 'Assistente') as LecturerRecord['category'],
+            email: String(data.email || ''),
+            phone: String(data.phone || ''),
+            department: String(data.department || ''),
+            specialtyArea: String(data.specialtyArea || data.department || ''),
+            assignedCourseCodes: Array.isArray(data.assignedCourseCodes) ? (data.assignedCourseCodes as string[]) : [],
+            status: 'Ativo',
+          };
+        });
+        setLecturers((prev) => {
+          const merged = [...dbLecs];
+          for (const localLec of prev) {
+            if (!merged.some((l) => l.id === localLec.id)) merged.push(localLec);
+          }
+          try {
+            localStorage.setItem(LECTURERS_STORAGE_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+      }
+    } catch (err) {
+      console.warn('Lecturers read issue:', err);
+    }
+
+    try {
+      const asgQ = isAdminEmail
+        ? query(collection(db, 'subjectAssignments'), limit(200))
+        : query(collection(db, 'subjectAssignments'), where('createdBy', '==', ownerUid), limit(200));
+      const asgSnap = await getDocs(asgQ);
+      if (!asgSnap.empty) {
+        const dbAsgs: SubjectLecturerAssignment[] = asgSnap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            courseCode: String(data.courseCode || ''),
+            courseName: String(data.courseName || ''),
+            semesterNumber: Number(data.semesterNumber || 1),
+            academicYear: String(data.academicYear || '2025'),
+            turma: String(data.turma || 'Turma A'),
+            primaryLecturerId: String(data.primaryLecturerId || ''),
+            primaryLecturerName: String(data.primaryLecturerName || ''),
+            primaryLecturerCategory: String(data.primaryLecturerCategory || ''),
+            primaryLecturerContact: String(data.primaryLecturerContact || ''),
+            assistantLecturerName: data.assistantLecturerName ? String(data.assistantLecturerName) : undefined,
+            isLockedByDirector: Boolean(data.isLockedByDirector),
+            assignedAt: new Date().toISOString(),
+            assignedByDirector: String(data.assignedByDirector || ''),
+          };
+        });
+        setSubjectAssignments((prev) => {
+          const merged = [...dbAsgs];
+          for (const localAsg of prev) {
+            if (!merged.some((a) => a.courseCode.toUpperCase() === localAsg.courseCode.toUpperCase())) {
+              merged.push(localAsg);
+            }
+          }
+          try {
+            localStorage.setItem(ASSIGNMENTS_STORAGE_KEY, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+      }
+    } catch (err) {
+      console.warn('Subject assignments read issue:', err);
+    }
+
+    try {
+      const setQ = isAdminEmail
+        ? query(collection(db, 'courseSettings'), limit(50))
+        : query(collection(db, 'courseSettings'), where('createdBy', '==', ownerUid), limit(50));
+      const setSnap = await getDocs(setQ);
+      if (!setSnap.empty) {
+        const d = setSnap.docs[0].data();
+        setCourseManagement((prev) => {
+          const next: CourseManagementData = {
+            ...prev,
+            courseId: d.courseId ? String(d.courseId) : prev.courseId,
+            courseName: d.courseName ? String(d.courseName) : prev.courseName,
+            degree: d.degree ? String(d.degree) : prev.degree,
+            universityName: d.universityName ? String(d.universityName) : prev.universityName,
+            universityAcronym: d.universityAcronym ? String(d.universityAcronym) : prev.universityAcronym,
+            facultyName: d.facultyName ? String(d.facultyName) : prev.facultyName,
+            directorName: d.directorName ? String(d.directorName) : prev.directorName,
+            directorTitle: d.directorTitle ? String(d.directorTitle) : prev.directorTitle,
+            directorEmail: d.directorEmail ? String(d.directorEmail) : prev.directorEmail,
+            directorPhone: d.directorPhone ? String(d.directorPhone) : prev.directorPhone,
+            academicCalendarYear: d.academicCalendarYear ? String(d.academicCalendarYear) : prev.academicCalendarYear,
+          };
+          try {
+            localStorage.setItem(COURSE_MGMT_STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      }
+    } catch (err) {
+      console.warn('Course settings read issue:', err);
+    }
+  }, []);
+
+  const syncAllDataToFirestore = useCallback(async (): Promise<{ syncedCount: number }> => {
+    const fbUser = auth.currentUser;
+    if (!fbUser) return { syncedCount: 0 };
+    const uid = fbUser.uid;
+    setDbSyncing(true);
+    let syncedCount = 0;
+    try {
+      // 1. Custom universities / faculties / courses
+      const localUnivs = loadCustomUniversitiesLocal();
+      for (const u of localUnivs) {
+        try {
+          const uRef = doc(db, 'universities', sanitizeId(u.id));
+          const uSnap = await getDoc(uRef);
+          if (!uSnap.exists()) {
+            const uData: Record<string, unknown> = {
+              name: u.name.trim().slice(0, 180),
+              acronym: u.acronym.trim().toUpperCase().slice(0, 24),
+              isActive: true,
+              createdBy: uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            if (u.provinceId) uData.provinceId = u.provinceId.slice(0, 80);
+            if (u.districtId) uData.districtId = u.districtId.slice(0, 80);
+            if (u.logoUrl) uData.logoUrl = u.logoUrl.slice(0, 120000);
+            await setDoc(uRef, uData);
+            syncedCount++;
+          }
+          for (const f of u.faculties || []) {
+            const fRef = doc(db, 'universities', sanitizeId(u.id), 'faculties', sanitizeId(f.id));
+            const fSnap = await getDoc(fRef);
+            if (!fSnap.exists()) {
+              await setDoc(fRef, {
+                universityId: sanitizeId(u.id),
+                name: f.name.trim().slice(0, 180),
+                isActive: true,
+                createdBy: uid,
+                createdAt: serverTimestamp(),
+              });
+              syncedCount++;
+            }
+            for (const c of f.courses || []) {
+              const cRef = doc(
+                db,
+                'universities',
+                sanitizeId(u.id),
+                'faculties',
+                sanitizeId(f.id),
+                'courses',
+                sanitizeId(c.id)
+              );
+              const cSnap = await getDoc(cRef);
+              if (!cSnap.exists()) {
+                await setDoc(cRef, {
+                  universityId: sanitizeId(u.id),
+                  facultyId: sanitizeId(f.id),
+                  name: c.name.trim().slice(0, 180),
+                  academicDegree: (c.academicDegree || 'Licenciatura').slice(0, 60),
+                  durationYears: Math.min(10, Math.max(1, Math.round(Number(c.durationYears) || 4))),
+                  totalSemesters: Math.min(20, Math.max(1, Math.round(Number(c.totalSemesters) || 8))),
+                  isActive: true,
+                  createdBy: uid,
+                  createdAt: serverTimestamp(),
+                });
+                syncedCount++;
+              }
+            }
+          }
+        } catch {
+          // continue migrating remaining docs
+        }
+      }
+
+      // 2. Curriculum plans
+      const plans = loadCustomCoursePlansLocal();
+      for (const plan of Object.values(plans)) {
+        try {
+          await persistCurriculumPlanToDb(plan, uid);
+          syncedCount++;
+        } catch {
+          // ignore individual failure
+        }
+      }
+
+      // 3. Directors
+      for (const d of registeredDirectors) {
+        try {
+          await persistDirectorToDb(d, uid);
+          syncedCount++;
+        } catch {
+          // ignore
+        }
+      }
+
+      // 4. Lecturers
+      for (const l of lecturers) {
+        try {
+          await persistLecturerToDb(l, uid);
+          syncedCount++;
+        } catch {
+          // ignore
+        }
+      }
+
+      // 5. Subject assignments
+      for (const a of subjectAssignments) {
+        try {
+          await persistAssignmentToDb(a, uid);
+          syncedCount++;
+        } catch {
+          // ignore
+        }
+      }
+
+      // 6. Course settings
+      try {
+        await persistCourseSettingsToDb(courseManagement, uid);
+        syncedCount++;
+      } catch {
+        // ignore
+      }
+
+      await loadCustomCatalog();
+      await loadCurriculumPlansFromFirestore();
+      await loadInstitutionalDataFromFirestore(uid);
+      return { syncedCount };
+    } finally {
+      setDbSyncing(false);
+    }
+  }, [
+    registeredDirectors,
+    lecturers,
+    subjectAssignments,
+    courseManagement,
+    persistCurriculumPlanToDb,
+    persistDirectorToDb,
+    persistLecturerToDb,
+    persistAssignmentToDb,
+    persistCourseSettingsToDb,
+    loadCustomCatalog,
+    loadCurriculumPlansFromFirestore,
+    loadInstitutionalDataFromFirestore,
+  ]);
+
+  // Load public non-PII catalog and curriculum plans immediately on startup from Firestore
+  useEffect(() => {
+    if (!authReady) return;
+    loadCustomCatalog().catch(() => {});
+    loadCurriculumPlansFromFirestore().catch(() => {});
+  }, [authReady, loadCustomCatalog, loadCurriculumPlansFromFirestore]);
 
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
     setLoadingData(true);
     const uid = firebaseUser.uid;
+    loadInstitutionalDataFromFirestore(uid).catch(() => {});
 
     loadCustomCatalog().catch(() => {
       // handled inside
@@ -658,55 +1214,74 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
           setProfile(data);
           setSelectedSemesterNumber((prev) => (prev === 1 && data.currentSemester > 1 ? data.currentSemester : prev));
 
-          // Sync Firestore profile credentials into local cache if not already present
-          if (data.passwordHash && data.studentNumber) {
+          // Always sync/merge Firestore profile credentials into local cache so stale entries are healed
+          if (data.studentNumber) {
             const normNum = data.studentNumber.trim().toUpperCase();
-            const existingLocal = getStudentCredential(normNum);
-            if (!existingLocal) {
-              saveStudentCredential({
-                studentNumber: normNum,
-                passwordHash: data.passwordHash,
-                fullName: data.fullName,
-                email: data.email || auth.currentUser?.email || '',
-                phone: data.phone || '',
-                uid: data.uid,
-                courseName: data.courseName,
-                universityAcronym: data.universityAcronym,
-                lastLoginAt: new Date().toISOString(),
-              });
-            }
+            saveStudentCredential({
+              studentNumber: normNum,
+              passwordHash: data.passwordHash || '',
+              fullName: data.fullName || '',
+              email: data.email || auth.currentUser?.email || '',
+              phone: data.phone || '',
+              idDocumentNumber: data.idDocumentNumber || '',
+              uid: data.uid,
+              courseName: data.courseName || '',
+              universityAcronym: data.universityAcronym || '',
+              lastLoginAt: new Date().toISOString(),
+            });
           }
 
-          // Complete pending login submitted before Google sign-in
+          // Complete pending login submitted before Google or Email/Password sign-in
           const pending = pendingLoginRef.current;
           if (pending) {
             pendingLoginRef.current = null;
             const normProfile = (data.studentNumber || '').trim().toUpperCase();
-            if (pending.code !== normProfile) {
+            const compactPending = normalizeCompactCode(pending.code);
+            const compactProfile = normalizeCompactCode(normProfile);
+            if (
+              pending.code !== normProfile &&
+              !(compactPending.length >= 4 && compactPending === compactProfile)
+            ) {
               setIsCredentialsConfirmed(false);
               setActiveSessionConfirmed(false);
               setAuthError(
                 `O código de estudante "${pending.code}" não corresponde ao perfil ligado à conta Google (${data.email || auth.currentUser?.email}). O código registado nesta conta é "${data.studentNumber}".`
               );
             } else {
-              const localCred = getStudentCredential(pending.code);
+              const localCred = getStudentCredential(normProfile);
               const matchedFirestore = data.passwordHash
-                ? await verifyPassword(pending.code, pending.password, data.passwordHash)
+                ? await verifyPassword(normProfile, pending.password, data.passwordHash)
                 : true;
               const matchedLocal = localCred
-                ? await verifyPassword(pending.code, pending.password, localCred.passwordHash)
+                ? await verifyPassword(normProfile, pending.password, localCred.passwordHash)
                 : false;
 
               if (matchedFirestore || matchedLocal) {
                 setAuthError(null);
                 setIsCredentialsConfirmed(true);
                 setActiveSessionConfirmed(true);
-                setLastUsedStudentNumber(pending.code);
+                setLastUsedStudentNumber(normProfile);
+                const providerId = auth.currentUser?.providerData?.[0]?.providerId;
+                const authMode: 'password' | 'google' =
+                  providerId === 'google.com' ? 'google' : 'password';
+                publishStudentAuthIndex(
+                  uid,
+                  {
+                    studentNumber: normProfile,
+                    email: data.email || auth.currentUser?.email || '',
+                    phone: data.phone,
+                    idDocumentNumber: data.idDocumentNumber,
+                    courseName: data.courseName,
+                    universityAcronym: data.universityAcronym,
+                  },
+                  pending.password,
+                  authMode
+                ).catch(() => {});
               } else {
                 setIsCredentialsConfirmed(false);
                 setActiveSessionConfirmed(false);
                 setAuthError(
-                  `Senha incorrecta para o código ${pending.code}. Verifique a senha ou clique em "Esqueceu-se da Senha? (Recuperação MFA)".`
+                  `Senha incorrecta para o código ${normProfile}. Verifique a senha ou clique em "Esqueceu-se da Senha? (Recuperação MFA)".`
                 );
               }
             }
@@ -992,16 +1567,34 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
               fullName: profile.fullName,
               email: profile.email || user?.email || '',
               phone: profile.phone || '',
+              idDocumentNumber: profile.idDocumentNumber || '',
               uid: profile.uid,
               courseName: profile.courseName,
               universityAcronym: profile.universityAcronym,
               lastLoginAt: new Date().toISOString(),
             });
+            if (firebaseUser) {
+              const providerId = firebaseUser.providerData?.[0]?.providerId;
+              publishStudentAuthIndex(
+                firebaseUser.uid,
+                {
+                  studentNumber: normProfile,
+                  email: profile.email || firebaseUser.email || '',
+                  phone: profile.phone,
+                  idDocumentNumber: profile.idDocumentNumber,
+                  courseName: profile.courseName,
+                  universityAcronym: profile.universityAcronym,
+                },
+                password,
+                providerId === 'google.com' ? 'google' : 'password'
+              ).catch(() => {});
+            }
             return true;
           }
         }
       }
-      // 2. Check local credentials cache (handles exact, compact, or newly reset passwords)
+      // 2. Check local credentials cache (after reconciling workspaces)
+      reconcileLocalRegistryFromWorkspaces();
       const local = getStudentCredential(normCode) || findStudentCredentialByIdentifier(studentNumber);
       if (local) {
         const match = await verifyPassword(local.studentNumber, password, local.passwordHash);
@@ -1016,7 +1609,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       }
       return false;
     },
-    [profile, user]
+    [profile, user, firebaseUser, publishStudentAuthIndex, reconcileLocalRegistryFromWorkspaces]
   );
 
   const loginWithStudentCredentials = useCallback(
@@ -1025,13 +1618,20 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       const normCode = rawIdentifier.toUpperCase();
       const compactInput = normalizeCompactCode(rawIdentifier);
       const digitsInput = rawIdentifier.replace(/\D/g, '');
+      const last9Input = digitsInput.length >= 9 ? digitsInput.slice(-9) : '';
       setAuthError(null);
+
+      // Heal/backfill local credential registry from all saved student workspaces first
+      reconcileLocalRegistryFromWorkspaces();
 
       // 1. If an active session with profile is already loaded in state
       if (user && profile) {
         const normProfile = profile.studentNumber.trim().toUpperCase();
         const compactProfile = normalizeCompactCode(profile.studentNumber);
         const profilePhoneDigits = (profile.phone || '').replace(/\D/g, '');
+        const profilePhoneLast9 = profilePhoneDigits.length >= 9 ? profilePhoneDigits.slice(-9) : '';
+        const profileDoc = (profile.idDocumentNumber || '').trim().toLowerCase();
+        const profileDocCompact = normalizeCompactCode(profile.idDocumentNumber || '');
 
         const codeMatches =
           normCode === normProfile ||
@@ -1039,12 +1639,17 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         const emailMatches =
           Boolean(profile.email) &&
           profile.email.trim().toLowerCase() === rawIdentifier.toLowerCase();
+        const docMatches =
+          (Boolean(profileDoc) && profileDoc === rawIdentifier.toLowerCase()) ||
+          (compactInput.length >= 5 && Boolean(profileDocCompact) && profileDocCompact === compactInput);
         const phoneMatches =
           digitsInput.length >= 6 &&
           Boolean(profilePhoneDigits) &&
-          (profilePhoneDigits.includes(digitsInput) || digitsInput.includes(profilePhoneDigits));
+          (profilePhoneDigits.includes(digitsInput) ||
+            digitsInput.includes(profilePhoneDigits) ||
+            (Boolean(last9Input) && Boolean(profilePhoneLast9) && last9Input === profilePhoneLast9));
 
-        if (codeMatches || emailMatches || phoneMatches) {
+        if (codeMatches || emailMatches || phoneMatches || docMatches) {
           const effectiveCode = normProfile;
           const local = getStudentCredential(effectiveCode);
           const matchesFirestore = profile.passwordHash
@@ -1064,11 +1669,28 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
               fullName: profile.fullName,
               email: profile.email || user.email || '',
               phone: profile.phone || '',
+              idDocumentNumber: profile.idDocumentNumber || '',
               uid: profile.uid,
               courseName: profile.courseName,
               universityAcronym: profile.universityAcronym,
               lastLoginAt: new Date().toISOString(),
             });
+            if (firebaseUser) {
+              const providerId = firebaseUser.providerData?.[0]?.providerId;
+              publishStudentAuthIndex(
+                firebaseUser.uid,
+                {
+                  studentNumber: effectiveCode,
+                  email: profile.email || firebaseUser.email || '',
+                  phone: profile.phone,
+                  idDocumentNumber: profile.idDocumentNumber,
+                  courseName: profile.courseName,
+                  universityAcronym: profile.universityAcronym,
+                },
+                password,
+                providerId === 'google.com' ? 'google' : 'password'
+              ).catch(() => {});
+            }
             if (!matchesFirestore && matchesLocal && local && firebaseUser) {
               updateDoc(doc(db, 'students', firebaseUser.uid), {
                 passwordHash: local.passwordHash,
@@ -1083,8 +1705,24 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         }
 
         // Switching to a different registered account from an unconfirmed session
+        const otherWs = findLocalWorkspaceByIdentifier(rawIdentifier);
         const otherLocal =
-          getStudentCredential(normCode) || findStudentCredentialByIdentifier(rawIdentifier);
+          getStudentCredential(normCode) ||
+          findStudentCredentialByIdentifier(rawIdentifier) ||
+          (otherWs?.workspace.profile
+            ? {
+                studentNumber: otherWs.workspace.profile.studentNumber.trim().toUpperCase(),
+                passwordHash: otherWs.workspace.profile.passwordHash || '',
+                fullName: otherWs.workspace.profile.fullName || '',
+                email: otherWs.workspace.profile.email || '',
+                phone: otherWs.workspace.profile.phone || '',
+                idDocumentNumber: otherWs.workspace.profile.idDocumentNumber || '',
+                uid: otherWs.workspace.profile.uid || otherWs.uid,
+                courseName: otherWs.workspace.profile.courseName || '',
+                universityAcronym: otherWs.workspace.profile.universityAcronym || '',
+                lastLoginAt: otherWs.workspace.updatedAt || new Date().toISOString(),
+              }
+            : null);
         if (otherLocal) {
           if (otherLocal.passwordHash) {
             const otherMatch = await verifyPassword(
@@ -1103,20 +1741,65 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
           }
           setLocalStudentUid(null);
           setActiveLocalStudentUid(null);
-        } else {
+        } else if (!rawIdentifier.includes('@')) {
           throw new Error(
             `O identificador "${rawIdentifier}" não corresponde à conta actualmente ligada (${profile.studentNumber} / ${profile.email || user.email}). Utilize o código "${profile.studentNumber}" ou clique em "Criar Conta de Estudante".`
           );
         }
       }
 
-      // 2. Look up registered credentials by Student Code (exact or compact), Email, or Phone
-      const local =
+      // 2. Look up registered credentials by Student Code (exact/compact), Email, Phone, or BI/Passaporte
+      let local =
         getStudentCredential(normCode) || findStudentCredentialByIdentifier(rawIdentifier);
+
+      // 2b. Fallback direct scan over all stored local workspaces in case registry was cleared or outdated
+      if (!local) {
+        const wsHit = findLocalWorkspaceByIdentifier(rawIdentifier);
+        if (wsHit?.workspace.profile) {
+          const p = wsHit.workspace.profile;
+          local = {
+            studentNumber: p.studentNumber.trim().toUpperCase(),
+            passwordHash: p.passwordHash || '',
+            fullName: p.fullName || '',
+            email: p.email || '',
+            phone: p.phone || '',
+            idDocumentNumber: p.idDocumentNumber || '',
+            uid: p.uid || wsHit.uid,
+            courseName: p.courseName || '',
+            universityAcronym: p.universityAcronym || '',
+            lastLoginAt: wsHit.workspace.updatedAt || new Date().toISOString(),
+          };
+          saveStudentCredential(local);
+        }
+      }
+
       if (local) {
         if (local.passwordHash) {
           const match = await verifyPassword(local.studentNumber, password, local.passwordHash);
           if (!match) {
+            // In case password was changed on another device via Firebase Auth, verify remotely when email is known
+            let cloudSignedIn = false;
+            if (local.email && local.email.includes('@')) {
+              try {
+                pendingLoginRef.current = { code: local.studentNumber, password };
+                setLastUsedStudentNumber(local.studentNumber);
+                const cred = await signInWithEmailAndPassword(auth, local.email.trim(), password);
+                const newHash = await hashPassword(local.studentNumber, password);
+                saveStudentCredential({ ...local, passwordHash: newHash });
+                publishStudentAuthIndex(
+                  cred.user.uid,
+                  local,
+                  password,
+                  'password'
+                ).catch(() => {});
+                setIsCredentialsConfirmed(true);
+                setActiveSessionConfirmed(true);
+                cloudSignedIn = true;
+              } catch {
+                pendingLoginRef.current = null;
+              }
+            }
+            if (cloudSignedIn) return true;
             throw new Error(
               `Senha incorrecta para a conta "${local.studentNumber}". Verifique a senha ou clique em "• Esqueci a senha" para recuperar via MFA.`
             );
@@ -1128,7 +1811,8 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
           try {
             pendingLoginRef.current = { code: local.studentNumber, password };
             setLastUsedStudentNumber(local.studentNumber);
-            await signInWithEmailAndPassword(auth, local.email.trim(), password);
+            const cred = await signInWithEmailAndPassword(auth, local.email.trim(), password);
+            publishStudentAuthIndex(cred.user.uid, local, password, 'password').catch(() => {});
             setIsCredentialsConfirmed(true);
             setActiveSessionConfirmed(true);
             return true;
@@ -1137,7 +1821,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        // Hydrate from existing local workspace (uid match, local_<code > match, or scan by studentNumber)
+        // Hydrate from existing local workspace (uid match, local_<code> match, or scan by studentNumber/identifier)
         const candidateUids = [local.uid, makeLocalStudentUid(local.studentNumber)].filter(Boolean);
         let resolvedUid: string | null = null;
         let resolvedWs = null as ReturnType<typeof loadLocalWorkspace>;
@@ -1152,15 +1836,16 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (!resolvedWs) {
-          const byNum = findLocalWorkspaceByStudentNumber(local.studentNumber);
+          const byNum =
+            findLocalWorkspaceByStudentNumber(local.studentNumber) ||
+            findLocalWorkspaceByIdentifier(local.email || local.studentNumber);
           if (byNum) {
             resolvedUid = byNum.uid;
             resolvedWs = byNum.workspace;
           }
         }
 
-        // Legacy Google-registered accounts without a local workspace mirror yet:
-        // synthesize a complete workspace from the verified credential record so the user enters seamlessly.
+        // Legacy accounts without a local workspace mirror yet: synthesize a complete workspace from the credential record.
         if (!resolvedWs || !resolvedWs.profile) {
           const fallbackUid = local.uid || makeLocalStudentUid(local.studentNumber);
           const normCourse = (local.courseName || '').toLowerCase();
@@ -1191,7 +1876,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
             fullName: local.fullName || 'Estudante SIGPA',
             studentNumber: local.studentNumber,
             passwordHash: local.passwordHash || (await hashPassword(local.studentNumber, password)),
-            idDocumentNumber: 'A actualizar no Perfil',
+            idDocumentNumber: local.idDocumentNumber || 'A actualizar no Perfil',
             birthDate: '2000-01-01',
             gender: 'Outro',
             phone: local.phone || '+258 84 000 0000',
@@ -1276,33 +1961,132 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         return true;
       }
 
-      // 3. Direct Email + Password Firebase Sign-In (cross-browser/cross-origin login with registered email)
+      // 3. Direct Email + Password Firebase Sign-In (cross-browser / cross-device / APK)
+      let emailInvalidCred = false;
       if (rawIdentifier.includes('@')) {
         try {
           const cred = await signInWithEmailAndPassword(auth, rawIdentifier, password);
           if (cred.user) {
             setIsCredentialsConfirmed(true);
             setActiveSessionConfirmed(true);
+            // Publish cross-device lookup index once profile snapshot arrives
+            try {
+              const pSnap = await getDoc(doc(db, 'students', cred.user.uid));
+              if (pSnap.exists()) {
+                const pData = pSnap.data() as StudentProfile;
+                publishStudentAuthIndex(
+                  cred.user.uid,
+                  {
+                    studentNumber: pData.studentNumber,
+                    email: pData.email || rawIdentifier,
+                    phone: pData.phone,
+                    idDocumentNumber: pData.idDocumentNumber,
+                    courseName: pData.courseName,
+                    universityAcronym: pData.universityAcronym,
+                  },
+                  password,
+                  'password'
+                ).catch(() => {});
+              }
+            } catch {
+              // ignore
+            }
             return true;
           }
         } catch (err) {
           const errCode = (err as { code?: string })?.code || '';
-          if (
-            errCode === 'auth/wrong-password' ||
-            errCode === 'auth/invalid-credential' ||
-            errCode === 'auth/user-not-found'
-          ) {
-            return false;
+          if (errCode === 'auth/wrong-password') {
+            throw new Error(
+              `Senha incorrecta para o e-mail "${rawIdentifier}". Verifique a senha ou clique em "• Esqueci a senha".`
+            );
           }
-          if (errCode !== 'auth/operation-not-allowed' && errCode !== 'auth/unauthorized-domain') {
+          if (errCode === 'auth/invalid-credential') {
+            emailInvalidCred = true;
+          } else if (
+            errCode !== 'auth/user-not-found' &&
+            errCode !== 'auth/operation-not-allowed' &&
+            errCode !== 'auth/unauthorized-domain' &&
+            errCode !== 'auth/network-request-failed'
+          ) {
             throw err;
           }
         }
       }
 
+      // 4. Cross-Device Non-Enumerable SHA-256 Auth Index Lookup (Code / Email / Phone / BI + Password)
+      const queryKeys = buildQueryLookupIdentifiers(rawIdentifier);
+      for (const qKey of queryKeys) {
+        try {
+          const tokenId = await computeAuthLookupToken(qKey, password);
+          const idxSnap = await getDoc(doc(db, 'studentAuthIndex', tokenId));
+          if (!idxSnap.exists()) continue;
+          const idxData = idxSnap.data() as {
+            ownerUid?: string;
+            studentNumber?: string;
+            loginEmail?: string;
+            authProvider?: 'password' | 'google';
+            courseName?: string;
+            universityAcronym?: string;
+          };
+          if (!idxData.loginEmail || !idxData.studentNumber) continue;
+
+          try {
+            pendingLoginRef.current = { code: idxData.studentNumber, password };
+            setLastUsedStudentNumber(idxData.studentNumber);
+            const cred = await signInWithEmailAndPassword(
+              auth,
+              idxData.loginEmail.trim(),
+              password
+            );
+            publishStudentAuthIndex(
+              cred.user.uid,
+              {
+                studentNumber: idxData.studentNumber,
+                email: idxData.loginEmail,
+                courseName: idxData.courseName,
+                universityAcronym: idxData.universityAcronym,
+              },
+              password,
+              'password'
+            ).catch(() => {});
+            setIsCredentialsConfirmed(true);
+            setActiveSessionConfirmed(true);
+            return true;
+          } catch {
+            pendingLoginRef.current = null;
+            if (idxData.authProvider === 'google') {
+              throw new Error(
+                `A conta do estudante "${idxData.studentNumber}" (${maskEmailForHint(idxData.loginEmail)}) está ligada à autenticação Google. Clique em "Entrar com Conta Google" abaixo para sincronizar os seus dados neste dispositivo.`
+              );
+            }
+            throw new Error(
+              `A sua conta "${idxData.studentNumber}" foi localizada (${maskEmailForHint(idxData.loginEmail)}), mas o acesso automático por senha está temporariamente indisponível neste ambiente. Utilize "Entrar com Conta Google" ou confirme a sua senha.`
+            );
+          }
+        } catch (err) {
+          // Re-throw user-facing Auth errors we explicitly constructed above
+          if (err instanceof Error && err.message.includes('A conta do estudante')) throw err;
+          if (err instanceof Error && err.message.includes('A sua conta')) throw err;
+          // Ignore network / permission errors and continue checking remaining keys
+        }
+      }
+
+      if (emailInvalidCred) {
+        throw new Error(
+          `E-mail ou senha incorrectos para "${rawIdentifier}". Se criou a conta com Google, clique em "Entrar com Conta Google" abaixo.`
+        );
+      }
+
       return false;
     },
-    [user, firebaseUser, profile]
+    [
+      user,
+      firebaseUser,
+      profile,
+      reconcileLocalRegistryFromWorkspaces,
+      publishStudentAuthIndex,
+      maskEmailForHint,
+    ]
   );
 
   const signInWithGoogle = async () => {
@@ -1382,9 +2166,12 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         }
         return nextList;
       });
+      if (auth.currentUser) {
+        persistDirectorToDb(updated, auth.currentUser.uid).catch(() => {});
+      }
       return updated;
     });
-  }, []);
+  }, [persistDirectorToDb]);
 
   const registerDirectorByAdmin = useCallback(
     (director: Omit<CourseDirectorProfile, 'id'> & { id?: string }): CourseDirectorProfile => {
@@ -1409,9 +2196,12 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         }
         return next;
       });
+      if (auth.currentUser) {
+        persistDirectorToDb(record, auth.currentUser.uid).catch(() => {});
+      }
       return record;
     },
-    []
+    [persistDirectorToDb]
   );
 
   const deleteDirectorByAdmin = useCallback((id: string) => {
@@ -1424,6 +2214,9 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       }
       return next;
     });
+    if (auth.currentUser) {
+      deleteDoc(doc(db, 'directors', sanitizeId(id))).catch(() => {});
+    }
   }, []);
 
   const updateCourseManagement = useCallback((updates: Partial<CourseManagementData>) => {
@@ -1434,9 +2227,12 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // ignore
       }
+      if (auth.currentUser) {
+        persistCourseSettingsToDb(updated, auth.currentUser.uid).catch(() => {});
+      }
       return updated;
     });
-  }, []);
+  }, [persistCourseSettingsToDb]);
 
   const addLecturer = useCallback(
     async (input: Omit<LecturerRecord, 'id' | 'assignedCourseCodes'>): Promise<LecturerRecord> => {
@@ -1456,16 +2252,22 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         }
         return next;
       });
+      if (auth.currentUser) {
+        await persistLecturerToDb(newLec, auth.currentUser.uid).catch(() => {});
+      }
       return newLec;
     },
-    []
+    [persistLecturerToDb]
   );
 
   const updateLecturer = useCallback(async (id: string, updates: Partial<LecturerRecord>) => {
+    let updatedLec: LecturerRecord | null = null;
     setLecturers((prev) => {
-      const next = prev.map((l) =>
-        l.id === id ? { ...l, ...updates, updatedAt: new Date().toISOString() } : l
-      );
+      const next = prev.map((l) => {
+        if (l.id !== id) return l;
+        updatedLec = { ...l, ...updates, updatedAt: new Date().toISOString() };
+        return updatedLec;
+      });
       try {
         localStorage.setItem(LECTURERS_STORAGE_KEY, JSON.stringify(next));
       } catch {
@@ -1473,7 +2275,10 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       }
       return next;
     });
-  }, []);
+    if (auth.currentUser && updatedLec) {
+      await persistLecturerToDb(updatedLec, auth.currentUser.uid).catch(() => {});
+    }
+  }, [persistLecturerToDb]);
 
   const deleteLecturer = useCallback(async (id: string) => {
     setLecturers((prev) => {
@@ -1485,7 +2290,9 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       }
       return next;
     });
+    let removedIds: string[] = [];
     setSubjectAssignments((prev) => {
+      removedIds = prev.filter((a) => a.primaryLecturerId === id).map((a) => a.id);
       const next = prev.filter((a) => a.primaryLecturerId !== id);
       try {
         localStorage.setItem(ASSIGNMENTS_STORAGE_KEY, JSON.stringify(next));
@@ -1494,6 +2301,12 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       }
       return next;
     });
+    if (auth.currentUser) {
+      await deleteDoc(doc(db, 'lecturers', sanitizeId(id))).catch(() => {});
+      for (const asgId of removedIds) {
+        await deleteDoc(doc(db, 'subjectAssignments', sanitizeId(asgId))).catch(() => {});
+      }
+    }
   }, []);
 
   const assignLecturerToSubject = useCallback(
@@ -1584,8 +2397,9 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       });
 
       if (auth.currentUser) {
+        const uid = auth.currentUser.uid;
+        await persistAssignmentToDb(newAssignment, uid).catch(() => {});
         try {
-          const uid = auth.currentUser.uid;
           const matchSubj = subjects.find(
             (s) => s.courseCode.toUpperCase() === codeNorm || s.courseName.toLowerCase() === courseName.toLowerCase()
           );
@@ -1602,7 +2416,7 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [courseManagement.academicCalendarYear, directorProfile.fullName, subjects]
+    [courseManagement.academicCalendarYear, directorProfile.fullName, subjects, persistAssignmentToDb]
   );
 
   const loadCurriculumTemplate = useCallback(async (templateKey: string) => {
@@ -1838,8 +2652,11 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         saveCustomCoursePlansLocal(next);
         return next;
       });
+      if (auth.currentUser) {
+        persistCurriculumPlanToDb(entry, auth.currentUser.uid).catch(() => {});
+      }
     },
-    []
+    [persistCurriculumPlanToDb]
   );
 
   const getCourseCurriculumPlan = useCallback(
@@ -2311,19 +3128,18 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
         createdAt: { seconds: Math.floor(Date.now() / 1000) },
       };
 
-      if (input.passwordHash) {
-        saveStudentCredential({
-          studentNumber,
-          passwordHash: String(input.passwordHash).trim().slice(0, 128),
-          fullName,
-          email,
-          phone,
-          uid,
-          courseName,
-          universityAcronym,
-          lastLoginAt: new Date().toISOString(),
-        });
-      }
+      saveStudentCredential({
+        studentNumber,
+        passwordHash: input.passwordHash ? String(input.passwordHash).trim().slice(0, 128) : '',
+        fullName,
+        email,
+        phone,
+        idDocumentNumber,
+        uid,
+        courseName,
+        universityAcronym,
+        lastLoginAt: new Date().toISOString(),
+      });
 
       saveLocalWorkspace(uid, {
         profile: localProfile,
@@ -2382,19 +3198,18 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
       handleFirestoreError(err, docAlreadyExists ? OperationType.UPDATE : OperationType.CREATE, path);
     }
 
-    if (input.passwordHash) {
-      saveStudentCredential({
-        studentNumber,
-        passwordHash: String(input.passwordHash).trim().slice(0, 128),
-        fullName,
-        email,
-        phone,
-        uid,
-        courseName,
-        universityAcronym,
-        lastLoginAt: new Date().toISOString(),
-      });
-    }
+    saveStudentCredential({
+      studentNumber,
+      passwordHash: input.passwordHash ? String(input.passwordHash).trim().slice(0, 128) : '',
+      fullName,
+      email,
+      phone,
+      idDocumentNumber,
+      uid,
+      courseName,
+      universityAcronym,
+      lastLoginAt: new Date().toISOString(),
+    });
 
     if (matchedTpl) {
       const coursesPath = `students/${uid}/curriculumCourses`;
@@ -2576,6 +3391,19 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
 
       if (fbUid) {
         await registerStudentProfileForTarget(fbUid, 'firebase', enrichedInput);
+        await publishStudentAuthIndex(
+          fbUid,
+          {
+            studentNumber: cleanCode,
+            email: cleanEmail,
+            phone: enrichedInput.phone,
+            idDocumentNumber: enrichedInput.idDocumentNumber,
+            courseName: enrichedInput.courseName,
+            universityAcronym: enrichedInput.universityAcronym,
+          },
+          rawPassword,
+          'password'
+        ).catch(() => {});
         return { mode: 'firebase', uid: fbUid };
       }
     } catch (err) {
@@ -5153,6 +5981,9 @@ export function AcademicProvider({ children }: { children: React.ReactNode }) {
     saveCourseCurriculumPlan,
     getCourseCurriculumPlan,
     getLevelPerformanceReport,
+    dbConnected,
+    dbSyncing,
+    syncAllDataToFirestore,
   };
 
   return <AcademicContext.Provider value={value}>{children}</AcademicContext.Provider>;

@@ -24,6 +24,8 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { collection, doc, getDocs, limit, query, serverTimestamp, setDoc, where } from 'firebase/firestore';
+import { auth, db } from '../firebase';
 import { useAcademic } from '../context/AcademicContext';
 import { AppView, GenderType, SemesterRecord } from '../types/academic';
 import { getEnrolledSemesters, getLevelAndSemester, getSemesterStatusBadge } from '../utils/academicLevels';
@@ -163,9 +165,41 @@ export function StudentProfileView({ onNavigate }: { onNavigate: (view: AppView)
   }, [profile]);
 
   useEffect(() => {
-    if (user) {
-      setLecturerEvals(loadLecturerEvaluations(user.uid));
-    }
+    if (!user) return;
+    setLecturerEvals(loadLecturerEvaluations(user.uid));
+    if (!auth.currentUser) return;
+    const uid = auth.currentUser.uid;
+    getDocs(
+      query(
+        collection(db, 'students', uid, 'lecturerEvaluations'),
+        where('uid', '==', uid),
+        limit(200)
+      )
+    )
+      .then((snap) => {
+        if (snap.empty) return;
+        const fromDb: Record<string, LecturerEvaluation> = {};
+        snap.forEach((d) => {
+          const data = d.data();
+          fromDb[d.id] = {
+            rating: Number(data.rating || 5),
+            comment: String(data.comment || ''),
+            updatedAt:
+              (data.updatedAt as { toDate?: () => Date } | undefined)?.toDate?.().toISOString() ||
+              new Date().toISOString(),
+          };
+        });
+        setLecturerEvals((prev) => {
+          const merged = { ...prev, ...fromDb };
+          try {
+            localStorage.setItem(getEvalStorageKey(uid), JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+          return merged;
+        });
+      })
+      .catch(() => {});
   }, [user]);
 
   const currentLevelInfo = getLevelAndSemester(
@@ -260,11 +294,13 @@ export function StudentProfileView({ onNavigate }: { onNavigate: (view: AppView)
 
   const handleSaveLecturerEval = (subjectId: string, rating: number, comment: string) => {
     if (!user) return;
+    const cleanComment = comment.trim().slice(0, 1000);
+    const cleanRating = Math.min(5, Math.max(1, Math.round(Number(rating) || 5)));
     const next: Record<string, LecturerEvaluation> = {
       ...lecturerEvals,
       [subjectId]: {
-        rating,
-        comment: comment.trim(),
+        rating: cleanRating,
+        comment: cleanComment,
         updatedAt: new Date().toISOString(),
       },
     };
@@ -275,6 +311,17 @@ export function StudentProfileView({ onNavigate }: { onNavigate: (view: AppView)
       setTimeout(() => setEvalSavedSubjectId(null), 2500);
     } catch {
       // ignore storage quota errors
+    }
+    if (auth.currentUser) {
+      const uid = auth.currentUser.uid;
+      const safeSubjectId = subjectId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+      setDoc(doc(db, 'students', uid, 'lecturerEvaluations', safeSubjectId), {
+        uid,
+        subjectId: safeSubjectId,
+        rating: cleanRating,
+        comment: cleanComment,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
     }
   };
 

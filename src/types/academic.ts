@@ -1,6 +1,6 @@
 export type GenderType = 'Masculino' | 'Feminino' | 'Outro';
 export type StudyRegime = 'Laboral' | 'Pós-laboral' | 'EAD';
-export type CourseType = 'Obrigatória' | 'Optativa' | 'Nuclear' | 'Complementar';
+export type CourseType = 'Obrigatória' | 'Optativa' | 'Nuclear' | 'Complementar' | 'Transversal';
 export type SemesterStatus = 'not_started' | 'pending' | 'validated' | 'rejected' | 'closed';
 export type SubjectResult = 'Pendente' | 'Aprovado' | 'Reprovado' | 'Admitido a recorrência';
 
@@ -416,6 +416,7 @@ export type AppView =
   | 'history'
   | 'director_course'
   | 'director_subjects'
+  | 'director_curriculum'
   | 'director_lecturers'
   | 'director_reports'
   | 'director_ies';

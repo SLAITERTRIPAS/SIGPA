@@ -38,6 +38,7 @@ import { CourseChatView } from './CourseChatView';
 import { MemoriaDescritivaView } from './MemoriaDescritivaView';
 import { WorkspaceHeader } from './WorkspaceHeader';
 import { InstitutionBackgroundWatermark, InstitutionLogo } from './InstitutionLogo';
+import { PageBackButton } from './PageBackButton';
 
 interface NavItem {
   id: AppView;
@@ -55,6 +56,9 @@ export function WorkspaceShell() {
     logout,
   } = useAcademic();
   const [activeView, setActiveView] = useState<AppView>('overview');
+  const [navHistory, setNavHistory] = useState<Array<{ view: AppView; studentMenu?: string }>>([
+    { view: 'overview' },
+  ]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isExpandedViewport, setIsExpandedViewport] = useState(false);
 
@@ -79,10 +83,87 @@ export function WorkspaceShell() {
     { id: 'history', label: 'Histórico Académico', icon: History },
   ];
 
+  const studentSubMenuItems = [
+    { id: 'portal', label: 'Portal do Estudante' },
+    { id: 'frequencia', label: 'Notas de Frequência' },
+    { id: 'exames', label: 'Exames' },
+    { id: 'financeira', label: 'Situação Financeira' },
+    { id: 'docentes', label: 'Avaliação Corpo Docente' },
+    { id: 'inscricoes', label: 'Inscrições' },
+    { id: 'horarios', label: 'Horários' },
+    { id: 'material', label: 'Material Académico' },
+    { id: 'emolumentos', label: 'Pagamento Emolumentos' },
+    { id: 'dados', label: 'Visualizar Dados' },
+    { id: 'curriculo', label: 'Ver Plano Curricular' },
+    { id: 'calendario_exames', label: 'Calendário de Exames' },
+  ];
+
+  const getPageLabel = (entry: { view: AppView; studentMenu?: string }): string => {
+    const baseLabel = navItems.find((n) => n.id === entry.view)?.label || 'Painel Geral';
+    if (entry.view === 'student_profile' && entry.studentMenu && entry.studentMenu !== 'portal') {
+      const subLabel = studentSubMenuItems.find((s) => s.id === entry.studentMenu)?.label;
+      if (subLabel) return `${baseLabel} · ${subLabel}`;
+    }
+    return baseLabel;
+  };
+
   const handleSelect = (view: AppView) => {
+    setNavHistory((prev) => {
+      const last = prev[prev.length - 1];
+      const nextMenu = view === 'student_profile' ? studentActiveMenu : undefined;
+      if (last && last.view === view && last.studentMenu === nextMenu) {
+        return prev;
+      }
+      return [...prev.slice(-24), { view, studentMenu: nextMenu }];
+    });
     setActiveView(view);
     setMobileMenuOpen(false);
   };
+
+  const handleSelectStudentSubMenu = (subId: string) => {
+    setNavHistory((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && last.view === 'student_profile' && last.studentMenu === subId) {
+        return prev;
+      }
+      return [...prev.slice(-24), { view: 'student_profile', studentMenu: subId }];
+    });
+    setActiveView('student_profile');
+    setStudentActiveMenu(subId);
+    setMobileMenuOpen(false);
+  };
+
+  const handleBack = () => {
+    if (navHistory.length > 1) {
+      const nextHistory = navHistory.slice(0, -1);
+      const target = nextHistory[nextHistory.length - 1];
+      setNavHistory(nextHistory);
+      setActiveView(target.view);
+      if (target.view === 'student_profile' && target.studentMenu) {
+        setStudentActiveMenu(target.studentMenu);
+      }
+      return;
+    }
+    if (activeView === 'student_profile' && studentActiveMenu !== 'portal') {
+      setStudentActiveMenu('portal');
+      return;
+    }
+    setActiveView('overview');
+    setNavHistory([{ view: 'overview' }]);
+  };
+
+  const showBackButton = activeView !== 'overview' || navHistory.length > 1;
+
+  const currentEntry =
+    activeView === 'student_profile'
+      ? { view: activeView, studentMenu: studentActiveMenu }
+      : { view: activeView };
+  const previousEntry =
+    navHistory.length > 1
+      ? navHistory[navHistory.length - 2]
+      : activeView !== 'overview'
+        ? { view: 'overview' as AppView }
+        : undefined;
 
   return (
     <div className="min-h-screen bg-slate-50 flex print:block print:bg-white print:min-h-0">
@@ -137,29 +218,13 @@ export function WorkspaceShell() {
 
                 {isStudentProfile && activeView === 'student_profile' && (
                   <div className="pl-6 pr-2 py-1 space-y-1">
-                    {[
-                      { id: 'portal', label: 'Portal do Estudante' },
-                      { id: 'frequencia', label: 'Notas de Frequência' },
-                      { id: 'exames', label: 'Exames' },
-                      { id: 'financeira', label: 'Situação Financeira' },
-                      { id: 'docentes', label: 'Avaliação Corpo Docente' },
-                      { id: 'inscricoes', label: 'Inscrições' },
-                      { id: 'horarios', label: 'Horários' },
-                      { id: 'material', label: 'Material Académico' },
-                      { id: 'emolumentos', label: 'Pagamento Emolumentos' },
-                      { id: 'dados', label: 'Visualizar Dados' },
-                      { id: 'curriculo', label: 'Ver Plano Curricular' },
-                      { id: 'calendario_exames', label: 'Calendário de Exames' },
-                    ].map((sub) => {
+                    {studentSubMenuItems.map((sub) => {
                       const isSubActive = studentActiveMenu === sub.id;
                       return (
                         <button
                           key={sub.id}
                           type="button"
-                          onClick={() => {
-                            setActiveView('student_profile');
-                            setStudentActiveMenu(sub.id);
-                          }}
+                          onClick={() => handleSelectStudentSubMenu(sub.id)}
                           className={`w-full text-left px-2.5 py-1.5 rounded text-xs font-medium transition-colors cursor-pointer truncate ${
                             isSubActive
                               ? 'bg-blue-800 text-white font-semibold'
@@ -279,30 +344,13 @@ export function WorkspaceShell() {
 
                     {isStudentProfile && activeView === 'student_profile' && (
                       <div className="pl-6 pr-2 py-1 space-y-1">
-                        {[
-                          { id: 'portal', label: 'Portal do Estudante' },
-                          { id: 'frequencia', label: 'Notas de Frequência' },
-                          { id: 'exames', label: 'Exames' },
-                          { id: 'financeira', label: 'Situação Financeira' },
-                          { id: 'docentes', label: 'Avaliação Corpo Docente' },
-                          { id: 'inscricoes', label: 'Inscrições' },
-                          { id: 'horarios', label: 'Horários' },
-                          { id: 'material', label: 'Material Académico' },
-                          { id: 'emolumentos', label: 'Pagamento Emolumentos' },
-                          { id: 'dados', label: 'Visualizar Dados' },
-                          { id: 'curriculo', label: 'Ver Plano Curricular' },
-                          { id: 'calendario_exames', label: 'Calendário de Exames' },
-                        ].map((sub) => {
+                        {studentSubMenuItems.map((sub) => {
                           const isSubActive = studentActiveMenu === sub.id;
                           return (
                             <button
                               key={sub.id}
                               type="button"
-                              onClick={() => {
-                                setActiveView('student_profile');
-                                setStudentActiveMenu(sub.id);
-                                setMobileMenuOpen(false);
-                              }}
+                              onClick={() => handleSelectStudentSubMenu(sub.id)}
                               className={`w-full text-left px-2.5 py-1.5 rounded text-xs font-medium transition-colors cursor-pointer truncate ${
                                 isSubActive
                                   ? 'bg-blue-800 text-white font-semibold'
@@ -346,6 +394,13 @@ export function WorkspaceShell() {
         <LevelSemesterNavigator />
 
         <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8 print:max-w-none print:px-0 print:py-0">
+          {showBackButton && (
+            <PageBackButton
+              onBack={handleBack}
+              previousLabel={previousEntry ? getPageLabel(previousEntry) : undefined}
+              currentLabel={getPageLabel(currentEntry)}
+            />
+          )}
           {activeView === 'overview' && <OverviewDashboard onNavigate={handleSelect} />}
           {activeView === 'caderneta' && <LevelCadernetaPanel onNavigate={handleSelect} />}
           {activeView === 'student_profile' && <StudentProfileView onNavigate={handleSelect} />}

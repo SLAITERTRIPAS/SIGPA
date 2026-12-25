@@ -6,6 +6,8 @@ import {
   Printer,
   RotateCcw,
 } from 'lucide-react';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { auth, db } from '../firebase';
 import { useAcademic } from '../context/AcademicContext';
 import {
   MOZAMBIQUE_IES_CANONICAL,
@@ -172,7 +174,7 @@ export function MemoriaDescritivaView() {
       natureAndPurpose:
         'Trabalho de final de curso / projecto de investigação aplicada orientado para a concepção, desenvolvimento e validação de uma plataforma multi-institucional resiliente (Web e PWA instalável para Android) de apoio à monitorização preventiva do percurso académico, gestão de créditos, detecção antecipada de irregularidades e calendarização de exames no ensino superior.',
       executionPeriod: 'Janeiro de 2026 – Dezembro de 2026 (12 meses)',
-      city: profile?.districtName || profile?.provinceName || 'Maputo',
+      city: profile?.districtName || profile?.provinceName || '',
       year: String(new Date().getFullYear()),
     }),
     [
@@ -199,12 +201,29 @@ export function MemoriaDescritivaView() {
       if (raw) {
         const parsed = JSON.parse(raw) as Partial<MemoriaMetadata>;
         setMeta({ ...defaultMeta, ...parsed });
-        return;
+      } else {
+        setMeta(defaultMeta);
       }
     } catch {
-      // ignore storage errors
+      setMeta(defaultMeta);
     }
-    setMeta(defaultMeta);
+    if (!auth.currentUser) return;
+    const uid = auth.currentUser.uid;
+    getDoc(doc(db, 'students', uid, 'memoriaMetadata', 'config'))
+      .then((snap) => {
+        if (!snap.exists()) return;
+        const payload = snap.data()?.data as Partial<MemoriaMetadata> | undefined;
+        if (payload && typeof payload === 'object') {
+          const merged = { ...defaultMeta, ...payload };
+          setMeta(merged);
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(merged));
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => {});
   }, [storageKey, defaultMeta]);
 
   const handleSaveMeta = (e: React.FormEvent) => {
@@ -213,6 +232,14 @@ export function MemoriaDescritivaView() {
       localStorage.setItem(storageKey, JSON.stringify(meta));
     } catch {
       // ignore storage errors
+    }
+    if (auth.currentUser) {
+      const uid = auth.currentUser.uid;
+      setDoc(doc(db, 'students', uid, 'memoriaMetadata', 'config'), {
+        uid,
+        data: meta,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
     }
     setEditing(false);
     setSavedToast(true);

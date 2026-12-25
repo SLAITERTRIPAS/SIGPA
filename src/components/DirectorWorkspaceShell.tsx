@@ -18,11 +18,14 @@ import { useAcademic } from '../context/AcademicContext';
 import { AppView } from '../types/academic';
 import { DirectorCourseView } from './DirectorCourseView';
 import { DirectorSubjectsView } from './DirectorSubjectsView';
+import { DirectorCurriculumUploadView } from './DirectorCurriculumUploadView';
 import { DirectorLecturersView } from './DirectorLecturersView';
 import { DirectorReportsView } from './DirectorReportsView';
 import { InstitutionLogo } from './InstitutionLogo';
 import { MozambiqueIesDirectoryPanel } from './MozambiqueIesDirectoryPanel';
+import { PageBackButton } from './PageBackButton';
 import { PWAInstallButton } from './PWAInstallButton';
+import { LiveWeatherPill } from './LiveWeatherPill';
 
 interface DirectorNavItem {
   id: AppView;
@@ -40,10 +43,34 @@ export function DirectorWorkspaceShell() {
     lecturers,
     subjectAssignments,
     curriculum,
+    dbConnected,
+    dbSyncing,
+    signInWithGoogle,
+    syncAllDataToFirestore,
   } = useAcademic();
 
   const [activeView, setActiveView] = useState<AppView>('director_course');
+  const [viewHistory, setViewHistory] = useState<AppView[]>(['director_course']);
   const [isSidebarMinimized, setIsSidebarMinimized] = useState(false);
+
+  const handleNavigate = (view: AppView) => {
+    setViewHistory((prev) => {
+      if (prev[prev.length - 1] === view) return prev;
+      return [...prev.slice(-24), view];
+    });
+    setActiveView(view);
+  };
+
+  const handleBack = () => {
+    if (viewHistory.length > 1) {
+      const nextHistory = viewHistory.slice(0, -1);
+      setViewHistory(nextHistory);
+      setActiveView(nextHistory[nextHistory.length - 1]);
+      return;
+    }
+    setActiveView('director_course');
+    setViewHistory(['director_course']);
+  };
 
   const navItems: DirectorNavItem[] = [
     {
@@ -57,6 +84,12 @@ export function DirectorWorkspaceShell() {
       label: 'Cadeiras do Plano Curricular',
       icon: BookOpen,
       description: `${curriculum.length} disciplinas cadastradas no plano`,
+    },
+    {
+      id: 'director_curriculum',
+      label: 'Carregar / Gerir Plano Curricular',
+      icon: BookOpen,
+      description: 'Importar CSV, TXT, PDF ou aplicar modelos',
     },
     {
       id: 'director_lecturers',
@@ -77,6 +110,16 @@ export function DirectorWorkspaceShell() {
       description: 'Directório por província, distrito e natureza',
     },
   ];
+
+  const getDirectorLabel = (view: AppView): string =>
+    navItems.find((n) => n.id === view)?.label || 'Gestão do Curso';
+  const showBackButton = activeView !== 'director_course' || viewHistory.length > 1;
+  const previousView =
+    viewHistory.length > 1
+      ? viewHistory[viewHistory.length - 2]
+      : activeView !== 'director_course'
+        ? 'director_course'
+        : undefined;
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col font-sans">
@@ -114,6 +157,35 @@ export function DirectorWorkspaceShell() {
 
           {/* Dados do Diretor e Ações */}
           <div className="flex items-center gap-3 shrink-0">
+            <LiveWeatherPill compact className="hidden md:inline-flex" />
+            <button
+              type="button"
+              disabled={dbSyncing}
+              onClick={async () => {
+                try {
+                  if (!dbConnected) {
+                    await signInWithGoogle();
+                  }
+                  await syncAllDataToFirestore();
+                } catch {
+                  // handled by auth flow
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+                dbConnected
+                  ? 'bg-emerald-600/90 hover:bg-emerald-700 text-white'
+                  : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>
+                {dbSyncing
+                  ? 'A sincronizar...'
+                  : dbConnected
+                    ? 'Sincronizar DB'
+                    : 'Ligar Base de Dados'}
+              </span>
+            </button>
             <PWAInstallButton variant="header" className="hidden sm:inline-flex" />
 
             <div className="hidden lg:flex flex-col text-right">
@@ -170,7 +242,7 @@ export function DirectorWorkspaceShell() {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setActiveView(item.id)}
+                    onClick={() => handleNavigate(item.id)}
                     className={`w-full text-left p-3 rounded-xl transition-all cursor-pointer flex items-center gap-3 ${
                       isActive
                         ? 'bg-blue-900 text-white shadow-sm'
@@ -209,10 +281,18 @@ export function DirectorWorkspaceShell() {
 
         {/* Área Central de Trabalho do Diretor */}
         <main className="flex-1 min-w-0">
-          {activeView === 'director_course' && <DirectorCourseView onNavigate={setActiveView} />}
-          {activeView === 'director_subjects' && <DirectorSubjectsView onNavigate={setActiveView} />}
-          {activeView === 'director_lecturers' && <DirectorLecturersView onNavigate={setActiveView} />}
-          {activeView === 'director_reports' && <DirectorReportsView onNavigate={setActiveView} />}
+          {showBackButton && (
+            <PageBackButton
+              onBack={handleBack}
+              previousLabel={previousView ? getDirectorLabel(previousView) : undefined}
+              currentLabel={getDirectorLabel(activeView)}
+            />
+          )}
+          {activeView === 'director_course' && <DirectorCourseView onNavigate={handleNavigate} />}
+          {activeView === 'director_subjects' && <DirectorSubjectsView onNavigate={handleNavigate} />}
+          {activeView === 'director_curriculum' && <DirectorCurriculumUploadView onNavigate={handleNavigate} />}
+          {activeView === 'director_lecturers' && <DirectorLecturersView onNavigate={handleNavigate} />}
+          {activeView === 'director_reports' && <DirectorReportsView onNavigate={handleNavigate} />}
           {activeView === 'director_ies' && <MozambiqueIesDirectoryPanel asPage />}
         </main>
       </div>

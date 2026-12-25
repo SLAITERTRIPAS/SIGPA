@@ -10,6 +10,7 @@ export interface StudentCredentialRecord {
   fullName: string;
   email: string;
   phone?: string;
+  idDocumentNumber?: string;
   uid: string;
   courseName: string;
   universityAcronym: string;
@@ -19,6 +20,89 @@ export interface StudentCredentialRecord {
 const REGISTRY_STORAGE_KEY = 'academic_students_registry_v1';
 const SESSION_CONFIRMED_KEY = 'academic_session_confirmed_v1';
 const LAST_STUDENT_CODE_KEY = 'academic_last_student_code_v1';
+
+/**
+ * Normalizes a student code by removing spaces, dots, hyphens, and slashes for tolerant lookup.
+ */
+export function normalizeCompactCode(code: string): string {
+  return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+/**
+ * Normalizes an identifier for deterministic cross-device lookup tokens.
+ */
+export function normalizeLookupIdentifier(identifier: string): string {
+  const trimmed = identifier.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('@')) {
+    return `email:${trimmed.toLowerCase()}`;
+  }
+  const digits = trimmed.replace(/\D/g, '');
+  const hasLetters = /[a-zA-Z]/.test(trimmed);
+  if (!hasLetters && digits.length >= 9 && (trimmed.startsWith('+') || digits.startsWith('258') || digits.startsWith('8'))) {
+    return `phone:${digits.slice(-9)}`;
+  }
+  const compact = normalizeCompactCode(trimmed);
+  return compact ? `code:${compact}` : '';
+}
+
+/**
+ * Computes a SHA-256 hex token from an identifier + password for non-enumerable Firestore lookup.
+ */
+export async function computeAuthLookupToken(normalizedIdentifier: string, password: string): Promise<string> {
+  const rawInput = `SIGPA_AUTH_INDEX_V1|${normalizedIdentifier}|${password}`;
+  const encoded = new TextEncoder().encode(rawInput);
+  const buffer = await crypto.subtle.digest('SHA-256', encoded);
+  const bytes = Array.from(new Uint8Array(buffer));
+  return bytes.map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Computes all candidate lookup keys (code, email, phone, BI) for a student profile.
+ */
+export function buildStudentLookupIdentifiers(profile: {
+  studentNumber?: string;
+  email?: string;
+  phone?: string;
+  idDocumentNumber?: string;
+}): string[] {
+  const keys = new Set<string>();
+  const compactCode = normalizeCompactCode(profile.studentNumber || '');
+  if (compactCode.length >= 2) keys.add(`code:${compactCode}`);
+
+  const cleanEmail = (profile.email || '').trim().toLowerCase();
+  if (cleanEmail.includes('@') && cleanEmail.length >= 5) keys.add(`email:${cleanEmail}`);
+
+  const phoneDigits = (profile.phone || '').replace(/\D/g, '');
+  if (phoneDigits.length >= 9) keys.add(`phone:${phoneDigits.slice(-9)}`);
+  else if (phoneDigits.length >= 6) keys.add(`phone:${phoneDigits}`);
+
+  const compactDoc = normalizeCompactCode(profile.idDocumentNumber || '');
+  if (compactDoc.length >= 5 && compactDoc !== 'AACTUALIZARNOPERFIL') {
+    keys.add(`doc:${compactDoc}`);
+  }
+  return Array.from(keys);
+}
+
+/**
+ * Computes candidate lookup keys from a user-typed login identifier.
+ */
+export function buildQueryLookupIdentifiers(identifier: string): string[] {
+  const trimmed = identifier.trim();
+  if (!trimmed) return [];
+  const keys = new Set<string>();
+  if (trimmed.includes('@')) {
+    keys.add(`email:${trimmed.toLowerCase()}`);
+    return Array.from(keys);
+  }
+  const compact = normalizeCompactCode(trimmed);
+  if (compact.length >= 2) keys.add(`code:${compact}`);
+  if (compact.length >= 5) keys.add(`doc:${compact}`);
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length >= 9) keys.add(`phone:${digits.slice(-9)}`);
+  else if (digits.length >= 6) keys.add(`phone:${digits}`);
+  return Array.from(keys);
+}
 
 /**
  * Generates a SHA-256 hash from a student code and raw password.
@@ -33,7 +117,7 @@ export async function hashPassword(studentNumber: string, password: string): Pro
 }
 
 /**
- * Compares a plain password against the stored hash.
+ * Compares a plain password against the stored hash (handles exact and compact student code formatting).
  */
 export async function verifyPassword(
   studentNumber: string,
@@ -42,32 +126,53 @@ export async function verifyPassword(
 ): Promise<boolean> {
   if (!plainPassword || !expectedHash) return false;
   const computed = await hashPassword(studentNumber, plainPassword);
-  return computed === expectedHash;
+  if (computed === expectedHash) return true;
+  const compact = normalizeCompactCode(studentNumber);
+  if (compact && compact !== studentNumber.trim().toUpperCase()) {
+    const compactComputed = await hashPassword(compact, plainPassword);
+    if (compactComputed === expectedHash) return true;
+  }
+  return false;
 }
 
 /**
- * Saves a student credential record in local storage.
+ * Saves or merges a student credential record in local storage without erasing existing fields.
  */
 export function saveStudentCredential(record: StudentCredentialRecord): void {
   try {
     const registry = listRegisteredStudents();
     const normalized = record.studentNumber.trim().toUpperCase();
+    const compact = normalizeCompactCode(normalized);
+    const existing = registry.find(
+      (r) =>
+        r.studentNumber.trim().toUpperCase() === normalized ||
+        (compact.length >= 4 && normalizeCompactCode(r.studentNumber || '') === compact)
+    );
+    const merged: StudentCredentialRecord = {
+      studentNumber: normalized,
+      passwordHash: record.passwordHash || existing?.passwordHash || '',
+      fullName: record.fullName || existing?.fullName || '',
+      email: record.email || existing?.email || '',
+      phone: record.phone || existing?.phone || '',
+      idDocumentNumber: record.idDocumentNumber || existing?.idDocumentNumber || '',
+      uid: record.uid || existing?.uid || '',
+      courseName: record.courseName || existing?.courseName || '',
+      universityAcronym: record.universityAcronym || existing?.universityAcronym || '',
+      lastLoginAt: record.lastLoginAt || new Date().toISOString(),
+    };
     const updated = [
-      ...registry.filter((r) => r.studentNumber.trim().toUpperCase() !== normalized),
-      { ...record, studentNumber: normalized, lastLoginAt: new Date().toISOString() },
+      ...registry.filter(
+        (r) =>
+          r.studentNumber.trim().toUpperCase() !== normalized &&
+          !(compact.length >= 4 && normalizeCompactCode(r.studentNumber || '') === compact)
+      ),
+      merged,
     ];
     localStorage.setItem(REGISTRY_STORAGE_KEY, JSON.stringify(updated));
     setLastUsedStudentNumber(normalized);
   } catch (e) {
     console.warn('Unable to persist student credentials to localStorage:', e);
   }
-}
-
-/**
- * Normalizes a student code by removing spaces, dots, hyphens, and slashes for tolerant lookup.
- */
-export function normalizeCompactCode(code: string): string {
-  return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
 /**
@@ -91,7 +196,7 @@ export function getStudentCredential(studentNumber: string): StudentCredentialRe
 }
 
 /**
- * Finds a student credential record by Email, Phone number, or Student Code.
+ * Finds a student credential record by Student Code, Email, Phone number, or ID Document (BI/Passaporte).
  */
 export function findStudentCredentialByIdentifier(
   identifier: string
@@ -100,6 +205,7 @@ export function findStudentCredentialByIdentifier(
   if (!norm) return null;
   const compact = normalizeCompactCode(identifier);
   const digitsOnly = norm.replace(/\D/g, '');
+  const last9 = digitsOnly.length >= 9 ? digitsOnly.slice(-9) : '';
   const registry = listRegisteredStudents();
 
   return (
@@ -108,16 +214,18 @@ export function findStudentCredentialByIdentifier(
       const rCompact = normalizeCompactCode(r.studentNumber || '');
       const rEmail = (r.email || '').trim().toLowerCase();
       const rPhoneDigits = (r.phone || '').replace(/\D/g, '');
+      const rPhoneLast9 = rPhoneDigits.length >= 9 ? rPhoneDigits.slice(-9) : '';
+      const rDoc = (r.idDocumentNumber || '').trim().toLowerCase();
+      const rDocCompact = normalizeCompactCode(r.idDocumentNumber || '');
 
-      if (rNum === norm) return true;
+      if (rNum && rNum === norm) return true;
       if (compact && compact.length >= 4 && rCompact === compact) return true;
       if (rEmail && rEmail === norm) return true;
-      if (
-        digitsOnly.length >= 6 &&
-        rPhoneDigits &&
-        (rPhoneDigits.includes(digitsOnly) || digitsOnly.includes(rPhoneDigits))
-      ) {
-        return true;
+      if (rDoc && rDoc === norm) return true;
+      if (compact && compact.length >= 5 && rDocCompact && rDocCompact === compact) return true;
+      if (digitsOnly.length >= 6 && rPhoneDigits) {
+        if (rPhoneDigits.includes(digitsOnly) || digitsOnly.includes(rPhoneDigits)) return true;
+        if (last9 && rPhoneLast9 && last9 === rPhoneLast9) return true;
       }
       return false;
     }) || null

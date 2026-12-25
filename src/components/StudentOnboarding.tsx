@@ -77,18 +77,14 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
   const [address, setAddress] = useState('');
   const [photoUrl, setPhotoUrl] = useState('');
 
-  // Province and District selection (all official districts per province in Mozambique)
-  const [selectedProvinceId, setSelectedProvinceId] = useState(
-    MOZAMBIQUE_PROVINCES_DISTRICTS[0].id
-  );
+  // Province and District selection (sem província pré-seleccionada por padrão)
+  const [selectedProvinceId, setSelectedProvinceId] = useState('');
   const selectedProvince = useMemo(
     () => MOZAMBIQUE_PROVINCES_DISTRICTS.find((p) => p.id === selectedProvinceId) || null,
     [selectedProvinceId]
   );
 
-  const [selectedDistrictId, setSelectedDistrictId] = useState(
-    MOZAMBIQUE_PROVINCES_DISTRICTS[0].districts[0]?.id || ''
-  );
+  const [selectedDistrictId, setSelectedDistrictId] = useState('');
   const selectedDistrict = useMemo(
     () => selectedProvince?.districts.find((d) => d.id === selectedDistrictId) || null,
     [selectedProvince, selectedDistrictId]
@@ -251,6 +247,13 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
   const handleProvinceChange = (provId: string) => {
     setSelectedProvinceId(provId);
     const p = MOZAMBIQUE_PROVINCES_DISTRICTS.find((x) => x.id === provId);
+    if (!provId) {
+      setSelectedDistrictId('');
+      setSelectedUnivId('');
+      setSelectedFacId('');
+      setSelectedCourseId('');
+      return;
+    }
     const firstDist = p?.districts[0];
     const distId = firstDist?.id || '';
     setSelectedDistrictId(distId);
@@ -543,6 +546,24 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-8 shadow-sm">
+          <div className="mb-4">
+            <button
+              type="button"
+              onClick={() => {
+                setAwaitingRegistrationConfirm(false);
+                setLocalWaitingConfirm(false);
+                if (coverMode && onCancelCoverMode) {
+                  onCancelCoverMode();
+                } else {
+                  logout();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Voltar ao Login</span>
+            </button>
+          </div>
           <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center">
             <CheckCircle2 className="w-8 h-8" />
           </div>
@@ -646,9 +667,10 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
               <button
                 type="button"
                 onClick={logout}
-                className="text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Terminar Sessão
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Voltar</span>
               </button>
             )}
           </div>
@@ -927,6 +949,7 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
                   onChange={(e) => handleProvinceChange(e.target.value)}
                   className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-900 font-medium"
                 >
+                  <option value="">— Seleccione a província —</option>
                   {MOZAMBIQUE_PROVINCES_DISTRICTS.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} ({p.districts.length} distritos)
@@ -937,7 +960,7 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  2. Distrito da Alçada ({selectedProvince?.name}) *
+                  2. Distrito da Alçada{selectedProvince ? ` (${selectedProvince.name})` : ''} *
                 </label>
                 <select
                   value={selectedDistrictId}
@@ -945,6 +968,9 @@ export function StudentOnboarding({ coverMode = false, onCancelCoverMode }: Stud
                   disabled={!selectedProvince}
                   className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-900 font-medium disabled:bg-slate-100"
                 >
+                  <option value="">
+                    {selectedProvince ? '— Seleccione o distrito —' : '— Escolha primeiro a província —'}
+                  </option>
                   {selectedProvince?.districts.map((d) => (
                     <option key={d.id} value={d.id}>
                       {d.name}

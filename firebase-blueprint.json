@@ -81,7 +81,7 @@
         "semesterNumber": { "type": "integer" },
         "credits": { "type": "number" },
         "workloadHours": { "type": "integer" },
-        "courseType": { "type": "string", "enum": ["Obrigatória", "Optativa", "Nuclear", "Complementar"], "maxLength": 30 },
+        "courseType": { "type": "string", "enum": ["Obrigatória", "Optativa", "Nuclear", "Complementar", "Transversal"], "maxLength": 30 },
         "prerequisites": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -391,6 +391,157 @@
         "isSmsAlert",
         "createdAt"
       ]
+    },
+    "StudentAuthIndex": {
+      "title": "StudentAuthIndex",
+      "description": "Índice não-enumerável de autenticação cruzada entre dispositivos, indexado por hash SHA-256 (identificador + senha).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentNumber": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "loginEmail": { "type": "string", "minLength": 5, "maxLength": 150 },
+        "authProvider": { "type": "string", "enum": ["password", "google"], "maxLength": 20 },
+        "courseName": { "type": "string", "maxLength": 180 },
+        "universityAcronym": { "type": "string", "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "studentNumber",
+        "loginEmail",
+        "authProvider",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CurriculumPlan": {
+      "title": "CurriculumPlan",
+      "description": "Plano curricular de um curso carregado pelo Administrador ou Diretor do Curso.",
+      "type": "object",
+      "properties": {
+        "courseKey": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseName": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "universityAcronym": { "type": "string", "maxLength": 24 },
+        "sourceFileName": { "type": "string", "maxLength": 180 },
+        "courses": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseKey", "courseName", "courses", "isActive", "createdBy", "updatedAt"]
+    },
+    "DirectorRecord": {
+      "title": "DirectorRecord",
+      "description": "Perfil e credenciais institucionais de um Diretor de Curso.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "title": { "type": "string", "maxLength": 100 },
+        "nuit": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "department": { "type": "string", "maxLength": 160 },
+        "universityId": { "type": "string", "maxLength": 128 },
+        "universityName": { "type": "string", "maxLength": 180 },
+        "universityAcronym": { "type": "string", "maxLength": 24 },
+        "facultyId": { "type": "string", "maxLength": 128 },
+        "facultyName": { "type": "string", "maxLength": 180 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "courseName": { "type": "string", "maxLength": 180 },
+        "academicDegree": { "type": "string", "maxLength": 60 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fullName", "nuit", "email", "createdBy", "updatedAt"]
+    },
+    "LecturerRecord": {
+      "title": "LecturerRecord",
+      "description": "Registo de docente gerido pela Direção de Curso.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "nuit": { "type": "string", "maxLength": 30 },
+        "academicTitle": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "department": { "type": "string", "maxLength": 160 },
+        "assignedCourseCodes": { "type": "array" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fullName", "createdBy", "updatedAt"]
+    },
+    "SubjectAssignment": {
+      "title": "SubjectAssignment",
+      "description": "Alocação oficial de docente a uma disciplina do curso.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "courseName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "semesterNumber": { "type": "integer" },
+        "academicYear": { "type": "string", "maxLength": 30 },
+        "turma": { "type": "string", "maxLength": 60 },
+        "primaryLecturerId": { "type": "string", "maxLength": 128 },
+        "primaryLecturerName": { "type": "string", "maxLength": 160 },
+        "primaryLecturerCategory": { "type": "string", "maxLength": 80 },
+        "primaryLecturerContact": { "type": "string", "maxLength": 120 },
+        "assistantLecturerName": { "type": "string", "maxLength": 160 },
+        "isLockedByDirector": { "type": "boolean" },
+        "assignedByDirector": { "type": "string", "maxLength": 160 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "courseCode", "courseName", "semesterNumber", "primaryLecturerName", "createdBy", "updatedAt"]
+    },
+    "CourseSettings": {
+      "title": "CourseSettings",
+      "description": "Configurações de gestão de um curso.",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "courseName": { "type": "string", "maxLength": 180 },
+        "degree": { "type": "string", "maxLength": 80 },
+        "universityName": { "type": "string", "maxLength": 180 },
+        "universityAcronym": { "type": "string", "maxLength": 24 },
+        "facultyName": { "type": "string", "maxLength": 180 },
+        "directorName": { "type": "string", "maxLength": 160 },
+        "directorTitle": { "type": "string", "maxLength": 100 },
+        "directorEmail": { "type": "string", "maxLength": 150 },
+        "directorPhone": { "type": "string", "maxLength": 40 },
+        "academicCalendarYear": { "type": "string", "maxLength": 30 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "createdBy", "updatedAt"]
+    },
+    "LecturerEvaluation": {
+      "title": "LecturerEvaluation",
+      "description": "Avaliação pedagógica privada do estudante sobre uma cadeira/docente.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rating": { "type": "integer" },
+        "comment": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "subjectId", "rating", "comment", "updatedAt"]
+    },
+    "MemoriaMetadata": {
+      "title": "MemoriaMetadata",
+      "description": "Metadados da memória descritiva e trabalho científico do estudante.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "data": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "data", "updatedAt"]
     }
   },
   "firestore": {
@@ -441,6 +592,38 @@
     "/courseChats/{roomId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/CourseChatMessage" },
       "description": "Mensagens em tempo real entre estudantes do mesmo curso e docentes."
+    },
+    "/studentAuthIndex/{tokenId}": {
+      "schema": { "$ref": "#/entities/StudentAuthIndex" },
+      "description": "Mapeamento seguro de acesso entre dispositivos por token SHA-256 (identificador + senha), sem listagem pública."
+    },
+    "/curriculumPlans/{courseKey}": {
+      "schema": { "$ref": "#/entities/CurriculumPlan" },
+      "description": "Planos curriculares por curso persistidos na base de dados."
+    },
+    "/directors/{directorId}": {
+      "schema": { "$ref": "#/entities/DirectorRecord" },
+      "description": "Diretores de curso registados no sistema."
+    },
+    "/lecturers/{lecturerId}": {
+      "schema": { "$ref": "#/entities/LecturerRecord" },
+      "description": "Corpo docente registado pela Direção de Curso."
+    },
+    "/subjectAssignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/SubjectAssignment" },
+      "description": "Alocações oficiais de docentes às disciplinas."
+    },
+    "/courseSettings/{courseId}": {
+      "schema": { "$ref": "#/entities/CourseSettings" },
+      "description": "Configurações de gestão de curso."
+    },
+    "/students/{studentId}/lecturerEvaluations/{subjectId}": {
+      "schema": { "$ref": "#/entities/LecturerEvaluation" },
+      "description": "Avaliações pedagógicas privadas do estudante."
+    },
+    "/students/{studentId}/memoriaMetadata/{docId}": {
+      "schema": { "$ref": "#/entities/MemoriaMetadata" },
+      "description": "Metadados da memória descritiva guardados diretamente na conta do estudante."
     }
   }
 }

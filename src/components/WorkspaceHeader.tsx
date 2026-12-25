@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -18,27 +18,9 @@ import {
   X,
 } from 'lucide-react';
 import { useAcademic } from '../context/AcademicContext';
+import { useLiveWeather } from '../context/LiveWeatherContext';
 import { AppView } from '../types/academic';
 import { PWAInstallButton } from './PWAInstallButton';
-
-interface WeatherInfo {
-  temp: number;
-  max: number;
-  min: number;
-}
-
-const PROVINCE_COORDS: Array<{ keywords: string[]; lat: number; lon: number; fallback: WeatherInfo }> = [
-  { keywords: ['tete', 'cahora', 'songo', 'moatize', 'changara'], lat: -16.1564, lon: 33.5867, fallback: { temp: 29, max: 33, min: 22 } },
-  { keywords: ['maputo', 'matola', 'boane', 'marracuene'], lat: -25.9692, lon: 32.5732, fallback: { temp: 26, max: 29, min: 20 } },
-  { keywords: ['beira', 'sofala', 'dondo', 'gorongosa'], lat: -19.8436, lon: 34.8389, fallback: { temp: 27, max: 30, min: 22 } },
-  { keywords: ['nampula', 'nacala', 'monapo', 'ilha'], lat: -15.1165, lon: 39.2666, fallback: { temp: 28, max: 32, min: 21 } },
-  { keywords: ['chimoio', 'manica', 'gondola', 'catandica'], lat: -19.1164, lon: 33.4833, fallback: { temp: 25, max: 28, min: 18 } },
-  { keywords: ['quelimane', 'zambezia', 'zambézia', 'mocuba', 'gurué'], lat: -17.8786, lon: 36.8883, fallback: { temp: 28, max: 31, min: 22 } },
-  { keywords: ['inhambane', 'maxixe', 'vilankulo'], lat: -23.865, lon: 35.3833, fallback: { temp: 26, max: 29, min: 21 } },
-  { keywords: ['xai-xai', 'gaza', 'chokwe', 'chókwè'], lat: -25.0519, lon: 33.6442, fallback: { temp: 27, max: 30, min: 20 } },
-  { keywords: ['pemba', 'cabo delgado', 'montepuez'], lat: -12.974, lon: 40.5178, fallback: { temp: 28, max: 31, min: 23 } },
-  { keywords: ['lichinga', 'niassa', 'cuamba'], lat: -13.3128, lon: 35.2406, fallback: { temp: 22, max: 26, min: 15 } },
-];
 
 const WEEKDAYS_PT = [
   'DOMINGO',
@@ -71,6 +53,16 @@ export function WorkspaceHeader({
     logout,
   } = useAcademic();
 
+  const {
+    weather,
+    detectingLocation,
+    locationDisplayLabel,
+    locationTitle,
+    openWeatherModal,
+    activateLocator,
+    registerProfileFallback,
+  } = useLiveWeather();
+
   const [now, setNow] = useState<Date>(() => new Date());
   const [openPopover, setOpenPopover] = useState<'alerts' | 'database' | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -79,66 +71,15 @@ export function WorkspaceHeader({
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
 
-  const locationMeta = useMemo(() => {
-    const rawLocation = [
-      profile?.districtName,
-      profile?.provinceName,
-      profile?.universityName,
-    ]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
-
-    const matched =
-      PROVINCE_COORDS.find((p) => p.keywords.some((kw) => rawLocation.includes(kw))) ||
-      PROVINCE_COORDS[0];
-
-    const displayLabel = (
-      profile?.districtName ||
-      profile?.provinceName ||
-      'TETE'
-    ).toUpperCase();
-
-    return {
-      ...matched,
-      displayLabel,
-    };
-  }, [profile]);
-
-  const [weather, setWeather] = useState<WeatherInfo>(locationMeta.fallback);
-
+  // Regista o perfil apenas como fallback offline caso GPS e IP estejam indisponíveis
   useEffect(() => {
-    setWeather(locationMeta.fallback);
-    let active = true;
-    const controller = new AbortController();
-
-    fetch(
-      `https://api.open-meteo.com/v1/forecast?latitude=${locationMeta.lat}&longitude=${locationMeta.lon}&current_weather=true&daily=temperature_2m_max,temperature_2m_min&timezone=Africa%2FMaputo`,
-      { signal: controller.signal }
-    )
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!active || !data) return;
-        const curr = data.current_weather?.temperature;
-        const max = data.daily?.temperature_2m_max?.[0];
-        const min = data.daily?.temperature_2m_min?.[0];
-        if (typeof curr === 'number') {
-          setWeather({
-            temp: Math.round(curr),
-            max: typeof max === 'number' ? Math.round(max) : Math.round(curr + 4),
-            min: typeof min === 'number' ? Math.round(min) : Math.round(curr - 5),
-          });
-        }
-      })
-      .catch(() => {
-        // Silently keep province baseline when offline
-      });
-
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [locationMeta]);
+    if (!profile) return;
+    registerProfileFallback(
+      profile.provinceName,
+      profile.districtName,
+      profile.universityName
+    );
+  }, [profile?.provinceName, profile?.districtName, profile?.universityName, profile, registerProfileFallback]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000);
@@ -183,6 +124,7 @@ export function WorkspaceHeader({
   const handleSync = () => {
     setSyncing(true);
     setNow(new Date());
+    activateLocator({ showFeedback: false, forceFresh: true });
     setTimeout(() => {
       setSyncing(false);
       setSyncNotice(true);
@@ -260,6 +202,15 @@ export function WorkspaceHeader({
             <span className="hidden xl:inline text-xs font-bold tracking-wide text-slate-100">
               SIGPA
             </span>
+            <button
+              type="button"
+              onClick={openWeatherModal}
+              title={locationTitle}
+              className="md:hidden inline-flex items-center gap-1 px-2 py-1 rounded-md border border-blue-700/60 bg-[#0b214a] text-[11px] font-semibold text-amber-300 tabular-nums cursor-pointer"
+            >
+              <Sun className="w-3 h-3 text-amber-400 shrink-0" />
+              <span>{weather ? `${weather.temp}°C` : '—'}</span>
+            </button>
           </div>
         </div>
 
@@ -277,21 +228,34 @@ export function WorkspaceHeader({
             <span>{timeLabel}</span>
           </div>
 
-          <div className="px-3 py-0.5 rounded-md border border-blue-700/60 bg-[#0b214a] flex items-center gap-2 text-[11px] font-semibold whitespace-nowrap">
-            <span className="inline-flex items-center gap-1 text-slate-100">
-              <MapPin className="w-3 h-3 text-amber-400 shrink-0" />
-              <span>{locationMeta.displayLabel}</span>
+          <button
+            type="button"
+            onClick={openWeatherModal}
+            title={locationTitle}
+            className="px-3 py-0.5 rounded-md border border-blue-700/60 bg-[#0b214a] hover:bg-[#102d63] hover:border-amber-400/70 flex items-center gap-2 text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer max-w-[340px] lg:max-w-[460px]"
+          >
+            <span className="inline-flex items-center gap-1 text-slate-100 min-w-0 truncate">
+              <MapPin
+                className={`w-3 h-3 shrink-0 ${
+                  detectingLocation ? 'text-amber-300 animate-pulse' : 'text-amber-400'
+                }`}
+              />
+              <span className="truncate">{locationDisplayLabel}</span>
             </span>
             <span className="text-blue-400">|</span>
-            <span className="inline-flex items-center gap-1 text-amber-300 tabular-nums">
+            <span className="inline-flex items-center gap-1 text-amber-300 tabular-nums shrink-0">
               <Sun className="w-3 h-3 text-amber-400 shrink-0" />
-              <span>{weather.temp}°C</span>
+              <span>{weather ? `${weather.temp}°C` : '—'}</span>
             </span>
-            <span className="text-blue-400 hidden xl:inline">|</span>
-            <span className="hidden xl:inline text-amber-300 tabular-nums">
-              Máx: {weather.max}°C / Mín: {weather.min}°C
-            </span>
-          </div>
+            {weather && (
+              <>
+                <span className="text-blue-400 hidden xl:inline">|</span>
+                <span className="hidden xl:inline text-amber-300 tabular-nums shrink-0">
+                  Máx: {weather.max}°C / Mín: {weather.min}°C
+                </span>
+              </>
+            )}
+          </button>
         </div>
 
         {/* Direita: Perfil do Utilizador + Botões Funcionais */}
